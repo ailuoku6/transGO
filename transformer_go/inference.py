@@ -3,7 +3,8 @@
 Each worker has one synchronous request in flight. Only CPU feature/mask
 arrays cross process boundaries; boards and trees remain worker-local.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 import math
 from queue import Empty
@@ -11,6 +12,10 @@ import threading
 import time
 
 import numpy as np
+
+
+class EvaluationCancelled(RuntimeError):
+    """A conclusive gate no longer needs this uncounted evaluation game."""
 
 
 def validate_batching(max_batch_size, max_wait_ms):
@@ -21,12 +26,13 @@ def validate_batching(max_batch_size, max_wait_ms):
 
 class RemoteEvaluator:
     def __init__(self, requests, responses, stopped, client_id, model_key,
-                 max_batch_size, timeout=120.0, request_ids=None):
+                 max_batch_size, timeout=120.0, request_ids=None, cancelled=None):
         self.requests, self.responses, self.stopped = requests, responses, stopped
         self.client_id, self.model_key = client_id, model_key
         self.max_batch_size, self.timeout = max_batch_size, timeout
         self.request_ids = count(1) if request_ids is None else request_ids
         self.calls = self.positions = 0
+        self.cancelled = cancelled
 
     def __call__(self, boards):
         features = np.stack([board.features() for board in boards])
@@ -38,6 +44,8 @@ class RemoteEvaluator:
             raise ValueError("inference requires matching nonempty features and legal masks")
         parts = []
         for start in range(0, len(features), self.max_batch_size):
+            if self.cancelled is not None and self.cancelled.is_set():
+                raise EvaluationCancelled("gatekeeper decision is conclusive; discarded game stopped")
             if self.stopped.is_set():
                 raise RuntimeError("central inference service stopped")
             self.calls += 1
@@ -59,31 +67,45 @@ class RemoteEvaluator:
                 raise RuntimeError(f"central inference failed: {error}")
             self.positions += len(features[start:end])
             parts.append(outputs)
-        return tuple(np.concatenate([part[i] for part in parts]) for i in range(3))
+        return parts[0] if len(parts) == 1 else tuple(np.concatenate([part[i] for part in parts]) for i in range(3))
 
 
-def worker_evaluators(channels, model_keys):
+def worker_evaluators(channels, model_keys, cancelled=None):
     requests, responses, ids, stopped, max_batch_size = channels
     # A dead service must not make worker exit wait for an unread queue pipe.
     requests.cancel_join_thread()
     client_id = ids.get(timeout=30)
     request_ids = count(1)
     return tuple(RemoteEvaluator(requests, responses[client_id], stopped, client_id, key,
-                                 max_batch_size, request_ids=request_ids) for key in model_keys)
+                                 max_batch_size, request_ids=request_ids, cancelled=cancelled) for key in model_keys)
 
 
 class InferenceServer:
-    """One parent thread owns all forwards, grouped by model and geometry.
+    """Parent service groups requests by model and geometry.
+
+    Dual Core ML uses independent device queues and <=16 rows per device.
+    Other backends retain synchronous centralized batching.
 
     Use outside the process-pool context so inference stays alive until all
     running games have exited, including discarded gatekeeper games.
     """
-    def __init__(self, evaluators, workers, context, max_batch_size=256, max_wait_ms=2.0):
+    def __init__(self, evaluators, workers, context, max_batch_size=256, max_wait_ms=2.0,
+                 *, report=None, phase=None):
         validate_batching(max_batch_size, max_wait_ms)
         if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
             raise ValueError("inference workers must be a positive integer")
         self.evaluators = evaluators
         self.workers, self.max_batch_size = workers, max_batch_size
+        self._device_evaluators = {}
+        views = {key: evaluator.device_evaluators() if hasattr(evaluator, 'device_evaluators') else None
+                 for key, evaluator in evaluators.items()}
+        if views and all(views.values()):
+            self.max_batch_size = min(max_batch_size, *(e.coreml.device_batch_size for e in evaluators.values()))
+            self._device_evaluators = {d: {key: view[d] for key, view in views.items()} for d in ('ane', 'gpu')}
+        self.device_batch_sizes = {d: self.max_batch_size for d in self._device_evaluators}
+        self.device_calls = {d: 0 for d in self._device_evaluators}
+        self._model_device_calls = defaultdict(Counter)
+        self.overlap_dispatches = 0
         self.max_wait = max_wait_ms / 1000
         self.requests = context.Queue()
         self.responses = [context.Queue() for _ in range(workers)]
@@ -93,8 +115,10 @@ class InferenceServer:
         self.stopped = context.Event()
         self.thread = threading.Thread(target=self._serve, name="central-inference", daemon=True)
         self.error = None
+        self.report, self.phase = report, phase
         self._stats = defaultdict(lambda: {"requests": 0, "calls": 0, "positions": 0,
-                                           "max_batch_size": 0, "cross_client_batches": 0})
+                                           "max_batch_size": 0, "cross_client_batches": 0,
+                                           "forward_seconds": 0.0, "batch_histogram": Counter()})
 
     @property
     def channels(self):
@@ -113,20 +137,46 @@ class InferenceServer:
             # left an unread response; never wait for that pipe to drain.
             queue.cancel_join_thread()
             queue.close()
+        for evaluator in self.evaluators.values():
+            close = getattr(evaluator, "close", None)
+            if close is not None:
+                close()
         if self.error is not None and exc[0] is None:
             raise RuntimeError(f"central inference server failed: {self.error}")
 
     def stats(self):
-        return {key: {**values, "mean_batch_size": values["positions"] / values["calls"]
-                      if values["calls"] else 0.0}
-                for key, values in self._stats.items()}
+        result = {}
+        for key, values in self._stats.items():
+            result[key] = {**values, "batch_histogram": dict(values["batch_histogram"]),
+                           "mean_batch_size": values["positions"] / values["calls"] if values["calls"] else 0.0,
+                           "positions_per_forward_second": values["positions"] / values["forward_seconds"]
+                           if values["forward_seconds"] else 0.0}
+            if self._device_evaluators:
+                result[key].update(scheduler='independent-device-queues',
+                    device_batch_sizes=dict(self.device_batch_sizes),
+                    forward_time_semantics='sum of concurrent device RPC intervals; not wall time',
+                    device_dispatches={d: self._model_device_calls[key][d] for d in self._device_evaluators},
+                    server_overlap_dispatches=self.overlap_dispatches)
+                caches = {d: self._device_evaluators[d][key].cache.stats() for d in self._device_evaluators
+                          if self._device_evaluators[d][key].cache.capacity}
+                if caches:
+                    result[key]['device_caches'] = caches
+            coreml = getattr(self.evaluators[key], "coreml", None)
+            if coreml is not None:
+                result[key]["coreml"] = coreml.stats()
+            cache = getattr(self.evaluators[key], "cache", None)
+            if not self._device_evaluators and cache is not None and cache.capacity:
+                result[key]["cache"] = cache.stats()
+        return result
 
     def _forward(self, requests):
         try:
             key = requests[0][2]
-            features = np.concatenate([request[3] for request in requests])
-            legal = np.concatenate([request[4] for request in requests])
+            features = requests[0][3] if len(requests) == 1 else np.concatenate([request[3] for request in requests])
+            legal = requests[0][4] if len(requests) == 1 else np.concatenate([request[4] for request in requests])
+            started = time.perf_counter()
             outputs = self.evaluators[key].evaluate_arrays(features, legal)
+            forward_seconds = time.perf_counter() - started
             if len(outputs) != 3 or any(len(value) != len(features) for value in outputs):
                 raise ValueError("invalid central evaluator output shapes")
             stats = self._stats[key]
@@ -135,6 +185,8 @@ class InferenceServer:
             stats["positions"] += len(features)
             stats["max_batch_size"] = max(stats["max_batch_size"], len(features))
             stats["cross_client_batches"] += len({request[0] for request in requests}) > 1
+            stats["forward_seconds"] += forward_seconds
+            stats["batch_histogram"][len(features)] += 1
             offset = 0
             for client_id, request_id, _, batch, _ in requests:
                 count = len(batch)
@@ -148,6 +200,9 @@ class InferenceServer:
                 self.responses[client_id].put((key, request_id, None, message))
 
     def _serve(self):
+        if self._device_evaluators:
+            return self._serve_async()
+        started = last_report = time.monotonic()
         try:
             while not self.stopped.is_set():
                 first = self.requests.get()
@@ -182,7 +237,103 @@ class InferenceServer:
                         size += count
                     if batch:
                         self._forward(batch)
+                now = time.monotonic()
+                if self.report is not None and now - last_report >= 30:
+                    self.report({"event": "inference_progress", "phase": self.phase,
+                                 "elapsed_seconds": now - started, "models": self.stats()})
+                    last_report = now
         except BaseException as error:
             self.error = f"{type(error).__name__}: {error}"
         finally:
             self.stopped.set()
+
+    def _serve_async(self):
+        pending, inflight = [], {}
+        started = last_report = time.monotonic()
+        executor = ThreadPoolExecutor(max_workers=len(self._device_evaluators), thread_name_prefix="inference-device")
+        try:
+            while not self.stopped.is_set():
+                # Deliver each completed device batch immediately.
+                for device, (future, batch, began) in list(inflight.items()):
+                    if not future.done():
+                        continue
+                    outputs = future.result()
+                    key = batch[0][2]
+                    count = sum(len(r[3]) for r in batch)
+                    if len(outputs) != 3 or any(len(a) != count for a in outputs):
+                        raise ValueError('invalid asynchronous evaluator outputs')
+                    stats = self._stats[key]
+                    stats['requests'] += len(batch)
+                    stats['calls'] += 1
+                    stats['positions'] += count
+                    stats['max_batch_size'] = max(stats['max_batch_size'], count)
+                    stats['cross_client_batches'] += len({r[0] for r in batch}) > 1
+                    stats['forward_seconds'] += time.perf_counter() - began
+                    stats['batch_histogram'][count] += 1
+                    offset = 0
+                    for client, request, model, features, _ in batch:
+                        n = len(features)
+                        self.responses[client].put((model, request, tuple(np.asarray(a[offset:offset+n], np.float32) for a in outputs), None))
+                        offset += n
+                    del inflight[device]
+                try:
+                    request = self.requests.get(timeout=.0005)
+                    if request is None: break
+                    pending.append((request, time.monotonic()))
+                    while len(pending) < self.workers:
+                        request = self.requests.get_nowait()
+                        if request is None:
+                            self.stopped.set()
+                            break
+                        pending.append((request, time.monotonic()))
+                except Empty:
+                    pass
+                for device in self._device_evaluators:
+                    if device in inflight or not pending:
+                        continue
+                    first, arrived = pending[0]
+                    limit = self.device_batch_sizes[device]
+                    identity = (first[2], first[3].shape[1:], first[4].shape[1:])
+                    indices, count = [], 0
+                    for i, (request, _) in enumerate(pending):
+                        geometry = (request[2], request[3].shape[1:], request[4].shape[1:])
+                        if geometry == identity and count + len(request[3]) <= limit:
+                            indices.append(i)
+                            count += len(request[3])
+                    if count < limit and time.monotonic() - arrived < self.max_wait:
+                        continue
+                    batch = [pending[i][0] for i in indices]
+                    selected = set(indices)
+                    pending = [r for i, r in enumerate(pending) if i not in selected]
+                    if not batch:
+                        if all(len(first[3]) > cap for cap in self.device_batch_sizes.values()):
+                            raise ValueError('request exceeds all device batch limits')
+                        # A larger request can be handled by the other device.
+                        continue
+                    features = np.concatenate([r[3] for r in batch])
+                    legal = np.concatenate([r[4] for r in batch])
+                    began = time.perf_counter()
+                    future = executor.submit(self._device_evaluators[device][identity[0]].evaluate_arrays, features, legal)
+                    self.overlap_dispatches += bool(inflight)
+                    inflight[device] = (future, batch, began)
+                    self.device_calls[device] += 1
+                    self._model_device_calls[identity[0]][device] += 1
+                now = time.monotonic()
+                if self.report is not None and now - last_report >= 30:
+                    self.report({"event": "inference_progress", "phase": self.phase,
+                                 "elapsed_seconds": now - started, "models": self.stats()})
+                    last_report = now
+        except BaseException as error:
+            self.error = f'{type(error).__name__}: {error}'
+            self.stopped.set()
+            # Abort device RPCs before waiting for the executor on failure.
+            for evaluator in self.evaluators.values():
+                runtime = getattr(getattr(evaluator, 'coreml', None), 'runtime', None)
+                if runtime is not None:
+                    runtime.close()
+                close = getattr(evaluator, 'close', None)
+                if close is not None:
+                    close()
+        finally:
+            self.stopped.set()
+            executor.shutdown(wait=True, cancel_futures=True)

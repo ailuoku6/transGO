@@ -1,0 +1,17 @@
+{
+  "positions": 1706,
+  "original_array_bytes": 59781652,
+  "packed_array_bytes": 5203300,
+  "compression_ratio": 11.489180327868853,
+  "original_load_seconds": 0.08725404180586338,
+  "packed_load_seconds": 0.0611520828679204,
+  "sample_augment_median_ms": {
+    "original": 1.3103336095809937,
+    "packed": 1.0326874908059835
+  },
+  "all_positions_identical": true,
+  "sampling_and_rng_identical": true,
+  "projected_100k_original_gib": 3.26354056596756,
+  "projected_100k_packed_gib": 0.28405338525772095,
+  "note": "Array storage measured; 100k extrapolated. Not total process RSS or device memory."
+}

@@ -6,7 +6,10 @@ from .config import SearchConfig
 
 class Evaluator:
     def __init__(self, model, device, *, backend="torch", coreml_batch_size=16,
-                 coreml_cache_dir="runs/coreml"):
+                 coreml_cache_dir="runs/coreml", coreml_layout="auto", coreml_batching="adaptive",
+                 inference_cache_size=0, coreml_execution="dual"):
+        if coreml_execution not in ("dual", "ane"):
+            raise ValueError("coreml_execution must be dual or ane")
         if backend not in ("torch", "coreml"):
             raise ValueError("inference backend must be torch or coreml")
         self.model, self.device = model, device
@@ -14,14 +17,46 @@ class Evaluator:
         self.coreml = None
         if backend == "coreml":
             from .coreml import CoreMLBackend
-            self.coreml = CoreMLBackend(model, coreml_batch_size, coreml_cache_dir)
+            if coreml_batching not in ("fixed", "adaptive"):
+                raise ValueError("coreml_batching must be fixed or adaptive")
+            if coreml_execution == "dual":
+                from .coreml_dual import DualCoreMLBackend
+                backend_class = DualCoreMLBackend
+            else:
+                backend_class = CoreMLBackend
+            self.coreml = backend_class(model, coreml_batch_size, coreml_cache_dir,
+                                       layout=coreml_layout, adaptive=coreml_batching == "adaptive")
         self.calls = 0
         self.positions = 0
+        from .inference_cache import InferenceCache
+        self.cache = InferenceCache(inference_cache_size)
+
+    def close(self):
+        if self.coreml is not None:
+            self.coreml.close()
+
+    def device_evaluators(self):
+        if not hasattr(self.coreml, 'predict_device'):
+            return None
+        from .coreml_dual import CoreMLDeviceView
+        result = {}
+        for device in ('ane', 'gpu'):
+            evaluator = Evaluator(self.model, self.device, inference_cache_size=self.cache.capacity)
+            evaluator.coreml = CoreMLDeviceView(self.coreml, device)
+            evaluator.backend = 'coreml'
+            result[device] = evaluator
+        return result
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     def prepare(self, board_size):
         """Compile before starting workers with bounded RPC request timeouts."""
         if self.coreml is not None:
-            self.coreml._load_model(board_size)
+            self.coreml.prepare(board_size)
 
     @torch.inference_mode()
     def predict(self, boards):
@@ -29,14 +64,16 @@ class Evaluator:
                                    np.asarray([b.legal_mask() for b in boards], dtype=bool))
 
     @torch.inference_mode()
-    def predict_arrays(self, features, legal):
+    def predict_arrays(self, features, legal, *, search_only=False):
         if self.coreml is None:
             self.model.eval()
             features = torch.from_numpy(features).to(self.device)
             mask = torch.from_numpy(legal).to(self.device, dtype=torch.bool)
             outputs = self.model(features, mask)
         else:
-            outputs = {name: torch.from_numpy(value) for name, value in self.coreml.predict(features).items()}
+            predict = (getattr(self.coreml, "predict_search", self.coreml.predict)
+                       if search_only else self.coreml.predict)
+            outputs = {name: torch.from_numpy(value) for name, value in predict(features).items()}
             mask = torch.as_tensor(legal, dtype=torch.bool)
             outputs["policy_logits"] = outputs["policy_logits"].masked_fill(~mask, float("-inf"))
         policies = outputs["policy_logits"].softmax(-1)
@@ -51,11 +88,26 @@ class Evaluator:
                                     np.asarray([b.legal_mask() for b in boards], dtype=bool))
 
     def evaluate_arrays(self, features, legal):
-        outputs, policies, wdl, values = self.predict_arrays(features, legal)
+        if self.cache.capacity:
+            if self.coreml is not None:
+                generation = ("coreml", id(self.coreml))
+            else:
+                # Direct API users may update a PyTorch model between calls.
+                # Invalidate on parameter replacement, mutation or device/dtype changes.
+                try:
+                    generation = (id(self.model), repr(self.model.config), tuple(
+                        (p.data_ptr(), p._version, p.device, p.dtype) for p in self.model.parameters()))
+                except RuntimeError:  # inference tensors have no version counter
+                    generation = object()
+            return self.cache.evaluate(features, legal, self._evaluate_arrays, generation)
+        return self._evaluate_arrays(features, legal)
+
+    def _evaluate_arrays(self, features, legal):
+        outputs, policies, wdl, values = self.predict_arrays(features, legal, search_only=True)
         scores = outputs["score_mean"]
-        return (policies.cpu().numpy().astype(np.float32),
-                values.cpu().numpy().astype(np.float32),
-                scores.cpu().numpy().astype(np.float32))
+        return (policies.cpu().numpy().astype(np.float32, copy=False),
+                values.cpu().numpy().astype(np.float32, copy=False),
+                scores.cpu().numpy().astype(np.float32, copy=False))
 
 
 def analyze_position(board: Board, evaluator, config: SearchConfig, seed=0, score_utility=0.0):

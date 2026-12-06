@@ -1,13 +1,15 @@
 import json
 from pathlib import Path
 import shutil
+import time
 import torch
 from .model import PolicyValueNet
 from .runtime import select_inference_device
 from .search import Evaluator
 from .checkpoint import save_checkpoint, load_checkpoint, model_version
 from .selfplay import generate, validate_min_moves, MAX_ATTEMPTS_PER_GAME
-from .train import train
+from .train import train, training_model_device, validate_training_backend
+from .config import training_configs_match
 from .training_metrics import append_loss_history
 from .exploration import validate_profile, exploration_settings
 from .evaluate import evaluate, evaluate_parallel
@@ -56,6 +58,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
     validate_profile(selfplay_policy)
     if selfplay_games * MAX_ATTEMPTS_PER_GAME > SELFPLAY_SEED_ITERATION_STRIDE - SELFPLAY_SEED_OFFSET:
         raise ValueError("too many self-play games for non-overlapping iteration seeds")
+    validate_training_backend(config)
     options = evaluator_options or {}
     inference_device = select_inference_device(str(device), options.get("backend", "torch"))
     if not isinstance(selfplay_workers, int) or isinstance(selfplay_workers, bool) or selfplay_workers < 1:
@@ -70,11 +73,21 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         save_checkpoint(best_path, PolicyValueNet(config.model).to(initial_device), config)
     if not learner_path.exists(): atomic_copy(best_path, learner_path)
     for _ in range(iterations):
+        iteration_started = time.perf_counter()
+        phase_started = iteration_started
+        phase_seconds = {}
+        selfplay_inference = {}
+
+        def selfplay_report(event):
+            if isinstance(event, dict) and event.get("event") == "inference_summary":
+                selfplay_inference.update(event["models"])
+            report(event)
+
         # Validate the checkpoint on CPU before central inference loads it
         # onto the requested device. Serial mode reuses this model.
         load_device = torch.device("cpu") if selfplay_workers > 1 else inference_device
         model, best_config, _ = load_checkpoint(best_path, load_device, selfplay_only=True)
-        if best_config.to_dict() != config.to_dict(): raise ValueError("pipeline checkpoint config mismatch")
+        if not training_configs_match(best_config, config): raise ValueError("pipeline checkpoint config mismatch")
         index = max((int(p.stem.split("-")[1]) for p in root.glob("iteration-*.json")), default=0)+1
         generation_seed = selfplay_iteration_seed(config.seed, index)
         if selfplay_workers > 1:
@@ -83,22 +96,28 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
             generate_parallel(config, best_path, root/"replay", selfplay_games,
                               selfplay_workers, generation_seed,
                               min_moves=min_moves, score_utility=score_utility,
-                              report=report, device=device,
+                              report=selfplay_report, device=device,
                               inference_batch_size=inference_batch_size,
                               inference_wait_ms=inference_wait_ms, selfplay_policy=selfplay_policy,
                               evaluator_options=evaluator_options)
         else:
-            generate(config, Evaluator(model, inference_device, **options), root/"replay", selfplay_games,
-                     generation_seed, model_version(best_path), report,
-                     min_moves=min_moves, score_utility=score_utility, selfplay_policy=selfplay_policy)
+            with Evaluator(model.to(inference_device), inference_device, **options) as actor:
+                actor.prepare(config.board_size)
+                generate(config, actor, root/"replay", selfplay_games,
+                         generation_seed, model_version(best_path), report,
+                         min_moves=min_moves, score_utility=score_utility, selfplay_policy=selfplay_policy)
+        phase_seconds["selfplay"] = time.perf_counter() - phase_started
+        phase_started = time.perf_counter()
         candidate = root/f"candidate-{index:04d}.pt"
         # Learner keeps improving even when a candidate fails to replace the actor model.
-        model, learner_config, payload = load_checkpoint(learner_path, device, selfplay_only=True)
-        if learner_config.to_dict() != config.to_dict(): raise ValueError("learner configuration mismatch")
+        model, learner_config, payload = load_checkpoint(learner_path, training_model_device(config, device), selfplay_only=True)
+        if not training_configs_match(learner_config, config): raise ValueError("learner configuration mismatch")
         training = train(config, model, device, root/"replay", candidate, train_steps, payload, report,
                          metrics_dir=root / "training" / f"iteration-{index:04d}", iteration=index)
         append_loss_history(root / "training-loss.csv", training["summary"])
         atomic_copy(candidate, learner_path)
+        phase_seconds["training"] = time.perf_counter() - phase_started
+        phase_started = time.perf_counter()
         baseline_sha256 = model_version(best_path)
         # A reproducible new match distribution for each iteration, including
         # when resuming an existing run. Keep Config/checkpoint schema unchanged.
@@ -118,15 +137,19 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                 inference_wait_ms=inference_wait_ms, evaluator_options=evaluator_options, **eval_recording)
         else:
             baseline, _, _ = load_checkpoint(best_path, inference_device)
-            result = evaluate(config, Evaluator(model, inference_device, **options),
-                              Evaluator(baseline, inference_device, **options),
-                              eval_games, report, score_utility=score_utility,
-                              required_candidate_win_prop=promote_threshold, seed=eval_seed,
-                              **eval_recording)
+            with Evaluator(model.to(inference_device), inference_device, **options) as candidate_evaluator, \
+                    Evaluator(baseline, inference_device, **options) as baseline_evaluator:
+                candidate_evaluator.prepare(config.board_size)
+                baseline_evaluator.prepare(config.board_size)
+                result = evaluate(config, candidate_evaluator, baseline_evaluator,
+                                  eval_games, report, score_utility=score_utility,
+                                  required_candidate_win_prop=promote_threshold, seed=eval_seed,
+                                  **eval_recording)
+        phase_seconds["evaluation"] = time.perf_counter() - phase_started
         promoted = should_promote(result, promote_threshold)
         if promoted: atomic_copy(candidate, best_path)
         record = {"iteration": index, "candidate": str(candidate), "promoted": promoted,
-                  "training": training["summary"],
+                  "training": training["summary"], "training_backend": config.train.backend,
                   "selfplay_policy": selfplay_policy, "exploration": exploration_settings(config, selfplay_policy),
                   "best_sha256": model_version(best_path), "evaluation": result, "min_moves": min_moves,
                   "score_utility": score_utility, "promotion_policy": GATEKEEPER_PROTOCOL,
@@ -135,7 +158,16 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                   "selfplay_workers": selfplay_workers, "eval_workers": eval_workers,
                   "inference_batch_size": inference_batch_size,
                   "inference_backend": options.get("backend", "torch"),
+                  "coreml_execution": options.get("coreml_execution", "dual") if options.get("backend") == "coreml" else None,
                   "coreml_batch_size": options.get("coreml_batch_size", 16) if options.get("backend") == "coreml" else None,
-                  "inference_wait_ms": inference_wait_ms, "tree_reuse": True}
+                  "coreml_device_batch_size": min(16, options.get("coreml_batch_size", 16))
+                      if options.get("backend") == "coreml" and options.get("coreml_execution", "dual") == "dual" else None,
+                  "coreml_gpu_layout": "linear" if options.get("backend") == "coreml"
+                      and options.get("coreml_execution", "dual") == "dual" else None,
+                  "coreml_layout": options.get("coreml_layout", "auto") if options.get("backend") == "coreml" else None,
+                  "coreml_batching": options.get("coreml_batching", "adaptive") if options.get("backend") == "coreml" else None,
+                  "inference_wait_ms": inference_wait_ms, "tree_reuse": True,
+                  "phase_seconds": phase_seconds, "selfplay_inference": selfplay_inference,
+                  "iteration_seconds": time.perf_counter() - iteration_started}
         (root/f"iteration-{index:04d}.json").write_text(json.dumps(record, indent=2))
         report(record)

@@ -1,0 +1,185 @@
+{
+  "checkpoint_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "positions_per_call": 128,
+  "board_plies": [
+    0,
+    100,
+    200,
+    300
+  ],
+  "repetitions": 9,
+  "compute_precision": "CoreML FP16",
+  "rows": {
+    "ane_only": {
+      "seconds": [
+        0.39854716695845127,
+        0.36325887497514486,
+        0.47023345809429884,
+        0.3618774591013789,
+        0.4138476252555847,
+        0.39096854208037257,
+        0.476453167386353,
+        0.4332134588621557,
+        0.396759333088994
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0,
+        "value_logits": 0.0,
+        "score_mean": 0.0,
+        "score_logvar": 0.0,
+        "ownership_logits": 0.0,
+        "moves_left": 0.0
+      },
+      "probability_errors": {
+        "policy_logits": 0.0,
+        "value_logits": 0.0,
+        "ownership_logits": 0.0
+      },
+      "median_ms": 398.54716695845127,
+      "positions_per_second": 321.1665032694714
+    },
+    "gpu_only": {
+      "seconds": [
+        0.33376429229974747,
+        0.21790587482973933,
+        0.3607433340512216,
+        0.19063541619107127,
+        0.44488591607660055,
+        0.20943291718140244,
+        0.3482881668023765,
+        0.23715370800346136,
+        0.2898184577934444
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0625,
+        "value_logits": 0.017578125,
+        "score_mean": 0.00146484375,
+        "score_logvar": 0.01171875,
+        "ownership_logits": 0.05859375,
+        "moves_left": 0.0011980533599853516
+      },
+      "probability_errors": {
+        "policy_logits": 0.0023652948439121246,
+        "value_logits": 0.0007663369178771973,
+        "ownership_logits": 0.021699637174606323
+      },
+      "median_ms": 289.8184577934444,
+      "positions_per_second": 441.65579022998764
+    },
+    "serial_ane64_gpu64": {
+      "seconds": [
+        0.42088920809328556,
+        0.29678504215553403,
+        0.5186954578384757,
+        0.26520191598683596,
+        0.4433170836418867,
+        0.277088959235698,
+        0.42269895784556866,
+        0.3056365419179201,
+        0.4509865832515061
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0625,
+        "value_logits": 0.017578125,
+        "score_mean": 0.00146484375,
+        "score_logvar": 0.01171875,
+        "ownership_logits": 0.05859375,
+        "moves_left": 0.0011980533599853516
+      },
+      "probability_errors": {
+        "policy_logits": 0.0023652948439121246,
+        "value_logits": 0.0007663369178771973,
+        "ownership_logits": 0.021699637174606323
+      },
+      "median_ms": 420.88920809328556,
+      "positions_per_second": 304.118037570662
+    },
+    "parallel_ane64_gpu64": {
+      "seconds": [
+        0.25091466726735234,
+        0.18599637504667044,
+        0.294813749846071,
+        0.17251316597685218,
+        0.2286735838279128,
+        0.17771012522280216,
+        0.24021741701290011,
+        0.23136779200285673,
+        0.3145544999279082
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0625,
+        "value_logits": 0.017578125,
+        "score_mean": 0.00146484375,
+        "score_logvar": 0.01171875,
+        "ownership_logits": 0.05859375,
+        "moves_left": 0.0011980533599853516
+      },
+      "probability_errors": {
+        "policy_logits": 0.0023652948439121246,
+        "value_logits": 0.0007663369178771973,
+        "ownership_logits": 0.021699637174606323
+      },
+      "median_ms": 231.36779200285673,
+      "positions_per_second": 553.2317134202481
+    },
+    "serial_ane32_gpu96": {
+      "seconds": [
+        0.34198808297514915,
+        0.2887299577705562,
+        0.48203962529078126,
+        0.26669308403506875,
+        0.3784221247769892,
+        0.27389049995690584,
+        0.4331736252643168,
+        0.3490664158016443,
+        0.4566301670856774
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0625,
+        "value_logits": 0.017578125,
+        "score_mean": 0.001953125,
+        "score_logvar": 0.015625,
+        "ownership_logits": 0.0625,
+        "moves_left": 0.0011980533599853516
+      },
+      "probability_errors": {
+        "policy_logits": 0.0023652948439121246,
+        "value_logits": 0.0007663369178771973,
+        "ownership_logits": 0.021699637174606323
+      },
+      "median_ms": 349.0664158016443,
+      "positions_per_second": 366.6923949301829
+    },
+    "parallel_ane32_gpu96": {
+      "seconds": [
+        0.265907334163785,
+        0.21004716586321592,
+        0.2688929592259228,
+        0.1889618751592934,
+        0.22736933315172791,
+        0.20180162461474538,
+        0.2524522920139134,
+        0.21065000025555491,
+        0.25559662468731403
+      ],
+      "max_abs_errors": {
+        "policy_logits": 0.0625,
+        "value_logits": 0.017578125,
+        "score_mean": 0.001953125,
+        "score_logvar": 0.015625,
+        "ownership_logits": 0.0625,
+        "moves_left": 0.0011980533599853516
+      },
+      "probability_errors": {
+        "policy_logits": 0.0023652948439121246,
+        "value_logits": 0.0007663369178771973,
+        "ownership_logits": 0.021699637174606323
+      },
+      "median_ms": 227.36933315172791,
+      "positions_per_second": 562.9607046196645
+    }
+  },
+  "runtime_isolation": "processes",
+  "limitations": "Forward-only warmed comparison, shared-memory/thermal contention included; no MCTS or strength validation, no utilization trace.",
+  "completed": true
+}

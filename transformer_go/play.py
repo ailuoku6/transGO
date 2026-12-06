@@ -89,6 +89,8 @@ class PlayService:
         model, config, payload = load_checkpoint(self.weight_paths[identity], self.device)
         self.weight_id = identity
         self.model, self.config = model, config
+        if self.evaluator is not None:
+            self.evaluator.close()
         self.evaluator = Evaluator(model, self.device, **self.evaluator_options)
         self.search_config = deepcopy(config.search)
         self.checkpoint_info = {"id": identity, "step": int(payload.get("step", 0)),

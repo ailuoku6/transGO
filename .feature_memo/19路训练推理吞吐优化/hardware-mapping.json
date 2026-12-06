@@ -1,0 +1,83 @@
+{
+  "CPU_AND_NE": {
+    "seconds": [
+      0.2101521249860525,
+      0.21144295809790492,
+      0.2721282923594117,
+      0.21917158318683505,
+      0.22633358417078853,
+      0.20103287510573864,
+      0.23280225042253733,
+      0.20657695829868317,
+      0.24892595782876015
+    ],
+    "max_abs_errors": {
+      "policy_logits": 0.0,
+      "value_logits": 0.0,
+      "score_mean": 0.0,
+      "score_logvar": 0.0,
+      "ownership_logits": 0.0,
+      "moves_left": 0.0
+    },
+    "probability_errors": {
+      "policy_logits": 0.0,
+      "value_logits": 0.0,
+      "ownership_logits": 0.0
+    },
+    "median_ms": 219.17158318683505
+  },
+  "CPU_AND_GPU": {
+    "seconds": [
+      0.10366591718047857,
+      0.09749108320102096,
+      0.10770862502977252,
+      0.10671833297237754,
+      0.09365929197520018,
+      0.09914699988439679,
+      0.09595091734081507,
+      0.10653229197487235,
+      0.09475029213353992
+    ],
+    "max_abs_errors": {
+      "policy_logits": 0.0625,
+      "value_logits": 0.017578125,
+      "score_mean": 0.001953125,
+      "score_logvar": 0.015625,
+      "ownership_logits": 0.0625,
+      "moves_left": 0.0011980533599853516
+    },
+    "probability_errors": {
+      "policy_logits": 0.0017907898873090744,
+      "value_logits": 0.0007205605506896973,
+      "ownership_logits": 0.018342047929763794
+    },
+    "median_ms": 99.14699988439679
+  },
+  "ALL": {
+    "seconds": [
+      0.19855008274316788,
+      0.2705304999835789,
+      0.2535715000703931,
+      0.23456633370369673,
+      0.2042223340831697,
+      0.24353375006467104,
+      0.21217970782890916,
+      0.209391166921705,
+      0.20632783323526382
+    ],
+    "max_abs_errors": {
+      "policy_logits": 0.0,
+      "value_logits": 0.0,
+      "score_mean": 0.0,
+      "score_logvar": 0.0,
+      "ownership_logits": 0.0,
+      "moves_left": 0.0
+    },
+    "probability_errors": {
+      "policy_logits": 0.0,
+      "value_logits": 0.0,
+      "ownership_logits": 0.0
+    },
+    "median_ms": 212.17970782890916
+  }
+}

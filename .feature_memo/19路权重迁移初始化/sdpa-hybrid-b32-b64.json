@@ -1,0 +1,448 @@
+{
+  "created_at": "2026-12-06T03:02:50.961297+00:00",
+  "checkpoint": "/Users/ailuoku6/web_project/transformerGo/runs/transfer-19x19/initial.pt",
+  "checkpoint_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "step": 0,
+  "model": {
+    "board_size": 19,
+    "komi": 7.5,
+    "rules": "chinese-area-psk",
+    "device": "auto",
+    "seed": 42,
+    "model": {
+      "channels": 21,
+      "width": 192,
+      "layers": 8,
+      "heads": 6,
+      "window": 5,
+      "global_every": 2
+    },
+    "search": {
+      "simulations": 400,
+      "batch_size": 16,
+      "c_puct": 1.5,
+      "virtual_loss": 1.0,
+      "dirichlet_alpha": 0.15,
+      "dirichlet_epsilon": 0.25,
+      "temperature_moves": 20
+    },
+    "train": {
+      "batch_size": 32,
+      "lr": 0.0001,
+      "weight_decay": 0.0001,
+      "grad_clip": 1.0,
+      "replay_positions": 100000,
+      "score_weight": 0.3,
+      "ownership_weight": 0.2,
+      "moves_weight": 0.1,
+      "policy_soft_weight": 0.25,
+      "policy_soft_exponent": 0.25,
+      "value_label_smoothing": 0.02,
+      "ownership_label_smoothing": 0.02,
+      "ownership_neutral_smoothing": 0.15,
+      "score_robust_weight": 0.25,
+      "score_student_t_df": 5.0
+    }
+  },
+  "macos": "27.2",
+  "torch": "2.14.1",
+  "repetitions": 15,
+  "compute_units": "CPU_AND_NE",
+  "records": [
+    {
+      "attention": "explicit",
+      "batch_size": 32,
+      "startup_seconds": 22.10471266694367,
+      "max_abs_errors": {
+        "policy_logits": 0.05185699462890625,
+        "value_logits": 0.012909650802612305,
+        "score_mean": 0.0008171051740646362,
+        "score_logvar": 0.03150367736816406,
+        "ownership_logits": 0.0775442123413086,
+        "moves_left": 0.0009121894836425781
+      },
+      "max_probability_errors": {
+        "policy_logits": 0.0008943844586610794,
+        "value_logits": 0.0003605484962463379,
+        "ownership_logits": 0.025615274906158447
+      },
+      "static_operator_devices": {
+        "const": {
+          "unknown": 327
+        },
+        "ios16.cast": {
+          "MLNeuralEngineComputeDevice": 7
+        },
+        "ios16.conv": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.reshape": {
+          "MLNeuralEngineComputeDevice": 34
+        },
+        "transpose": {
+          "MLNeuralEngineComputeDevice": 33
+        },
+        "ios16.add": {
+          "MLNeuralEngineComputeDevice": 21
+        },
+        "concat": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.layer_norm": {
+          "MLNeuralEngineComputeDevice": 17
+        },
+        "ios16.linear": {
+          "MLNeuralEngineComputeDevice": 38
+        },
+        "split": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.mul": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.matmul": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.softmax": {
+          "MLNeuralEngineComputeDevice": 8
+        },
+        "ios16.silu": {
+          "MLNeuralEngineComputeDevice": 9
+        },
+        "ios16.reduce_mean": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "squeeze": {
+          "MLNeuralEngineComputeDevice": 2
+        },
+        "slice_by_index": {
+          "MLNeuralEngineComputeDevice": 3
+        },
+        "ios16.clip": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.softplus": {
+          "MLNeuralEngineComputeDevice": 1
+        }
+      },
+      "predict_seconds": [
+        0.15382829122245312,
+        0.10775174992159009,
+        0.10133225005120039,
+        0.11113404110074043,
+        0.11882179137319326,
+        0.1182074579410255,
+        0.11389583302661777,
+        0.11418749997392297,
+        0.1140455836430192,
+        0.1329400409013033,
+        0.12996416678652167,
+        0.11674954183399677,
+        0.11462433310225606,
+        0.1323119169101119,
+        0.12579450011253357
+      ],
+      "median_predict_seconds": 0.11674954183399677,
+      "positions_per_second": 274.0910113848669,
+      "evaluator_seconds": 0.11619295924901962
+    },
+    {
+      "attention": "sdpa_global",
+      "batch_size": 32,
+      "startup_seconds": 23.883773709181696,
+      "max_abs_errors": {
+        "policy_logits": 0.0617828369140625,
+        "value_logits": 0.013581275939941406,
+        "score_mean": 0.0008781403303146362,
+        "score_logvar": 0.03540992736816406,
+        "ownership_logits": 0.0834035873413086,
+        "moves_left": 0.0008310079574584961
+      },
+      "max_probability_errors": {
+        "policy_logits": 0.0009053889662027359,
+        "value_logits": 0.00033041834831237793,
+        "ownership_logits": 0.02707737684249878
+      },
+      "static_operator_devices": {
+        "const": {
+          "unknown": 303
+        },
+        "ios18.cast": {
+          "MLNeuralEngineComputeDevice": 7
+        },
+        "ios18.conv": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.reshape": {
+          "MLNeuralEngineComputeDevice": 34
+        },
+        "ios18.transpose": {
+          "MLNeuralEngineComputeDevice": 33
+        },
+        "ios18.add": {
+          "MLNeuralEngineComputeDevice": 21
+        },
+        "ios18.concat": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.layer_norm": {
+          "MLNeuralEngineComputeDevice": 17
+        },
+        "ios18.linear": {
+          "MLNeuralEngineComputeDevice": 38
+        },
+        "split": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios18.mul": {
+          "MLNeuralEngineComputeDevice": 12
+        },
+        "ios18.matmul": {
+          "MLNeuralEngineComputeDevice": 8
+        },
+        "ios18.softmax": {
+          "MLNeuralEngineComputeDevice": 4
+        },
+        "ios18.silu": {
+          "MLNeuralEngineComputeDevice": 9
+        },
+        "ios18.scaled_dot_product_attention": {
+          "MLNeuralEngineComputeDevice": 4
+        },
+        "ios16.reduce_mean": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.squeeze": {
+          "MLNeuralEngineComputeDevice": 2
+        },
+        "ios18.slice_by_index": {
+          "MLNeuralEngineComputeDevice": 3
+        },
+        "ios18.clip": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.softplus": {
+          "MLNeuralEngineComputeDevice": 1
+        }
+      },
+      "predict_seconds": [
+        0.11353883380070329,
+        0.11003062501549721,
+        0.10867162514477968,
+        0.10818145796656609,
+        0.11636691680178046,
+        0.11887412518262863,
+        0.11393591715022922,
+        0.115084458142519,
+        0.1117907497100532,
+        0.12321237521246076,
+        0.11970712477341294,
+        0.12128766579553485,
+        0.12213799962773919,
+        0.1245674998499453,
+        0.11620004195719957
+      ],
+      "median_predict_seconds": 0.11620004195719957,
+      "positions_per_second": 275.38716390297594,
+      "evaluator_seconds": 0.11288275010883808
+    },
+    {
+      "attention": "explicit",
+      "batch_size": 64,
+      "startup_seconds": 32.346760500222445,
+      "max_abs_errors": {
+        "policy_logits": 0.05185699462890625,
+        "value_logits": 0.012908697128295898,
+        "score_mean": 0.0008171051740646362,
+        "score_logvar": 0.03150367736816406,
+        "ownership_logits": 0.0775442123413086,
+        "moves_left": 0.0009121894836425781
+      },
+      "max_probability_errors": {
+        "policy_logits": 0.0008943844586610794,
+        "value_logits": 0.0003605186939239502,
+        "ownership_logits": 0.025615274906158447
+      },
+      "static_operator_devices": {
+        "const": {
+          "unknown": 327
+        },
+        "ios16.cast": {
+          "MLNeuralEngineComputeDevice": 7
+        },
+        "ios16.conv": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.reshape": {
+          "MLNeuralEngineComputeDevice": 34
+        },
+        "transpose": {
+          "MLNeuralEngineComputeDevice": 33
+        },
+        "ios16.add": {
+          "MLNeuralEngineComputeDevice": 21
+        },
+        "concat": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.layer_norm": {
+          "MLNeuralEngineComputeDevice": 17
+        },
+        "ios16.linear": {
+          "MLNeuralEngineComputeDevice": 38
+        },
+        "split": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.mul": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.matmul": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios16.softmax": {
+          "MLNeuralEngineComputeDevice": 8
+        },
+        "ios16.silu": {
+          "MLNeuralEngineComputeDevice": 9
+        },
+        "ios16.reduce_mean": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "squeeze": {
+          "MLNeuralEngineComputeDevice": 2
+        },
+        "slice_by_index": {
+          "MLNeuralEngineComputeDevice": 3
+        },
+        "ios16.clip": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios16.softplus": {
+          "MLNeuralEngineComputeDevice": 1
+        }
+      },
+      "predict_seconds": [
+        0.2356451670639217,
+        0.18236366612836719,
+        0.18214295944198966,
+        0.1888603330589831,
+        0.1827682089060545,
+        0.1851967922411859,
+        0.19198933290317655,
+        0.18846733309328556,
+        0.22036091703921556,
+        0.24553908314555883,
+        0.2850502082146704,
+        0.20957512501627207,
+        0.21854504104703665,
+        0.2504342910833657,
+        0.2424097079783678
+      ],
+      "median_predict_seconds": 0.20957512501627207,
+      "positions_per_second": 305.37975341792514,
+      "evaluator_seconds": 0.21657741721719503
+    },
+    {
+      "attention": "sdpa_global",
+      "batch_size": 64,
+      "startup_seconds": 37.94827783387154,
+      "max_abs_errors": {
+        "policy_logits": 0.0617828369140625,
+        "value_logits": 0.013579130172729492,
+        "score_mean": 0.0008781403303146362,
+        "score_logvar": 0.03540992736816406,
+        "ownership_logits": 0.0834035873413086,
+        "moves_left": 0.0008310079574584961
+      },
+      "max_probability_errors": {
+        "policy_logits": 0.0009053889662027359,
+        "value_logits": 0.00033038854598999023,
+        "ownership_logits": 0.02707737684249878
+      },
+      "static_operator_devices": {
+        "const": {
+          "unknown": 303
+        },
+        "ios18.cast": {
+          "MLNeuralEngineComputeDevice": 7
+        },
+        "ios18.conv": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.reshape": {
+          "MLNeuralEngineComputeDevice": 34
+        },
+        "ios18.transpose": {
+          "MLNeuralEngineComputeDevice": 33
+        },
+        "ios18.add": {
+          "MLNeuralEngineComputeDevice": 21
+        },
+        "ios18.concat": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.layer_norm": {
+          "MLNeuralEngineComputeDevice": 17
+        },
+        "ios18.linear": {
+          "MLNeuralEngineComputeDevice": 38
+        },
+        "split": {
+          "MLNeuralEngineComputeDevice": 16
+        },
+        "ios18.mul": {
+          "MLNeuralEngineComputeDevice": 12
+        },
+        "ios18.matmul": {
+          "MLNeuralEngineComputeDevice": 8
+        },
+        "ios18.softmax": {
+          "MLNeuralEngineComputeDevice": 4
+        },
+        "ios18.silu": {
+          "MLNeuralEngineComputeDevice": 9
+        },
+        "ios18.scaled_dot_product_attention": {
+          "MLNeuralEngineComputeDevice": 4
+        },
+        "ios16.reduce_mean": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.squeeze": {
+          "MLNeuralEngineComputeDevice": 2
+        },
+        "ios18.slice_by_index": {
+          "MLNeuralEngineComputeDevice": 3
+        },
+        "ios18.clip": {
+          "MLNeuralEngineComputeDevice": 1
+        },
+        "ios18.softplus": {
+          "MLNeuralEngineComputeDevice": 1
+        }
+      },
+      "predict_seconds": [
+        0.18125945795327425,
+        0.18303545843809843,
+        0.18122591683641076,
+        0.1901213750243187,
+        0.17847291706129909,
+        0.18097020871937275,
+        0.20458883279934525,
+        0.1902834172360599,
+        0.21951929107308388,
+        0.2111547077074647,
+        0.26339658396318555,
+        0.2162297498434782,
+        0.230598040856421,
+        0.23265704093500972,
+        0.22981158317998052
+      ],
+      "median_predict_seconds": 0.20458883279934525,
+      "positions_per_second": 312.82254815329696,
+      "evaluator_seconds": 0.19036441715434194
+    }
+  ],
+  "limitation": "Concurrent user training may contend for ANE; no training is stopped."
+}

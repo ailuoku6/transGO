@@ -25,6 +25,7 @@ class TrainingLog:
                        "requested_steps": steps,
                        "started_at": datetime.now(timezone.utc).isoformat()}
         self.count = 0
+        self.step_seconds = 0.0
         self.sums = {key: 0.0 for key in LOSS_KEYS}
         self.minimum = {key: float("inf") for key in LOSS_KEYS}
         self.maximum = {key: -float("inf") for key in LOSS_KEYS}
@@ -35,6 +36,7 @@ class TrainingLog:
         # Preserve completed steps even if training/evaluation is interrupted.
         self.stream.flush()
         self.count += 1
+        self.step_seconds += metrics.get("step_seconds", 0.0)
         for key in LOSS_KEYS:
             value = metrics[key]
             self.sums[key] += value
@@ -46,6 +48,11 @@ class TrainingLog:
                    "finished_at": datetime.now(timezone.utc).isoformat(),
                    "end_step": metrics["step"], "steps": self.count,
                    "positions": metrics["positions"], "device": metrics["device"],
+                   "training_backend": metrics.get("training_backend", "torch"),
+                   "performance": {"step_seconds_total": self.step_seconds,
+                                   "mean_step_seconds": self.step_seconds / self.count,
+                                   "replay_load_seconds": metrics.get("replay_load_seconds"),
+                                   "replay_bytes": metrics.get("replay_bytes")},
                    "loss_weights": loss_weights,
                    "mean": {key: value / self.count for key, value in self.sums.items()},
                    "min": self.minimum, "max": self.maximum,

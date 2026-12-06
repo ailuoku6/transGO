@@ -141,14 +141,19 @@ def _load_evaluation_models(raw, candidate_path, baseline_path, requested_device
         raise ValueError("evaluation checkpoint configuration differs from requested config")
     evaluators = {"candidate": Evaluator(candidate, device, **options),
                   "baseline": Evaluator(baseline, device, **options)}
-    for evaluator in evaluators.values():
-        evaluator.prepare(config.board_size)
+    try:
+        for evaluator in evaluators.values():
+            evaluator.prepare(config.board_size)
+    except BaseException:
+        for evaluator in evaluators.values():
+            evaluator.close()
+        raise
     return evaluators
 
 
-def _init_evaluation_worker(raw, channels):
+def _init_evaluation_worker(raw, channels, cancelled=None):
     global _EVAL_STATE
-    candidate, baseline = worker_evaluators(channels, ("candidate", "baseline"))
+    candidate, baseline = worker_evaluators(channels, ("candidate", "baseline"), cancelled)
     _EVAL_STATE = (from_dict(raw), candidate, baseline)
 
 
@@ -318,6 +323,8 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
     settings["scheduler"] = "spawn-process-work-queue"
     settings["inference"] = "central-batched"
     settings["inference_backend"] = (evaluator_options or {}).get("backend", "torch")
+    if settings["inference_backend"] == "coreml":
+        settings["coreml_execution"] = (evaluator_options or {}).get("coreml_execution", "dual")
     settings["inference_batch_size"] = inference_batch_size
     settings["inference_wait_ms"] = inference_wait_ms
     recorder = _EvaluationRecorder(
@@ -337,94 +344,104 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
     points = 0.0
     evaluators = _load_evaluation_models(config.to_dict(), candidate_path, baseline_path, device,
                                         evaluator_options)
-    context = multiprocessing.get_context("spawn")
-    with InferenceServer(evaluators, worker_count, context,
-                         inference_batch_size, inference_wait_ms) as server, ProcessPoolExecutor(
-        max_workers=worker_count,
-        mp_context=context,
-        initializer=_init_evaluation_worker,
-        initargs=(config.to_dict(), server.channels),
-    ) as pool:
-        next_submit = 0
-        next_count = 0
-        completed_results = {}
-        pending = {}
+    from contextlib import ExitStack
+    with ExitStack() as resources:
+        for evaluator in evaluators.values():
+            resources.callback(evaluator.close)
+        context = multiprocessing.get_context("spawn")
+        cancelled = context.Event()
+        with InferenceServer(evaluators, worker_count, context,
+                             inference_batch_size, inference_wait_ms,
+                             report=report, phase="evaluation") as server, ProcessPoolExecutor(
+            max_workers=worker_count,
+            mp_context=context,
+            initializer=_init_evaluation_worker,
+            initargs=(config.to_dict(), server.channels, cancelled),
+        ) as pool:
+            next_submit = 0
+            next_count = 0
+            completed_results = {}
+            pending = {}
 
-        def submit_next():
-            nonlocal next_submit
-            if next_submit >= games:
-                return
-            color, game_seed = schedule[next_submit]
-            future = pool.submit(_evaluation_game_task, color, game_seed,
-                                 score_utility, max_moves, temperature)
-            pending[future] = next_submit
-            next_submit += 1
+            def submit_next():
+                nonlocal next_submit
+                if next_submit >= games:
+                    return
+                color, game_seed = schedule[next_submit]
+                future = pool.submit(_evaluation_game_task, color, game_seed,
+                                     score_utility, max_moves, temperature)
+                pending[future] = next_submit
+                next_submit += 1
 
-        for _ in range(worker_count):
-            submit_next()
-
-        while pending:
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in sorted(done, key=lambda item: pending[item]):
-                index = pending.pop(future)
-                completed_results[index] = future.result()
-
-            while next_count in completed_results:
-                candidate_color, game_seed = schedule[next_count]
-                game = completed_results.pop(next_count)
-                outcome = game["outcome"]
-                if outcome not in ("win", "loss", "draw", "no_result"):
-                    raise ValueError("invalid evaluation outcome")
-                wins += outcome == "win"
-                losses += outcome == "loss"
-                draws += outcome == "draw"
-                no_results += outcome == "no_result"
-                forced_scored += int(game["forced_scored"])
-                played += 1
-                recording = recorder.save(game, played, candidate_color, game_seed)
-                points = wins + 0.5 * (draws + no_results)
-                if gating:
-                    decision = gatekeeper_decision(points, played, games,
-                                                   required_candidate_win_prop)
-                report({"event": "evaluation_game", "game": played, "games": games,
-                        "wins": wins, "losses": losses, "draws": draws,
-                        "no_results": no_results, "truncated": forced_scored,
-                        "forced_scored": forced_scored, "candidate_points": points,
-                        "baseline_points": played - points, "target_points": target,
-                        "decision": decision,
-                        "candidate_color": "black" if candidate_color == 1 else "white",
-                        "game_seed": game_seed, "moves": game["moves"],
-                        "outcome": outcome, "game_forced_scored": game["forced_scored"],
-                        **recording})
-                if gating and decision != "pending" and played < games:
-                    stop_reason = ("candidate_reached_target" if decision == "accepted"
-                                   else "candidate_cannot_reach_target")
-                    report({"event": "evaluation_stopped", "game": played, "games": games,
-                            "decision": decision, "reason": stop_reason,
-                            "candidate_points": points, "target_points": target})
-                    break
-                next_count += 1
-                if gating and decision != "pending":
-                    break
-
-            if gating and decision != "pending":
-                for future in pending:
-                    future.cancel()
-                break
-
-            for _ in range(len(done)):
+            for _ in range(worker_count):
                 submit_next()
-    rate = points / played
-    interval = wilson_interval(points, played)
-    elo = 400*math.log10(rate/(1-rate)) if 0 < rate < 1 else None
-    return {"games": games, "played": played, "completed": played,
-            "wins": wins, "losses": losses, "draws": draws, "no_results": no_results,
-            "truncated": forced_scored, "forced_scored": forced_scored,
-            "candidate_points": points, "baseline_points": played - points,
-            "winrate": rate, "confidence95": interval, "elo_difference": elo,
-            "seed": seed, "play_settings": settings, **recorder.summary(),
-            "inference": server.stats(),
-            "early_stopped": played < games, "stop_reason": stop_reason,
-            "gating": {"protocol": GATEKEEPER_PROTOCOL,
-                       "required_candidate_win_prop": required_candidate_win_prop,
-                       "target_points": target, "decision": decision} if gating else None}
+
+            while pending:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=lambda item: pending[item]):
+                    index = pending.pop(future)
+                    completed_results[index] = future.result()
+
+                while next_count in completed_results:
+                    candidate_color, game_seed = schedule[next_count]
+                    game = completed_results.pop(next_count)
+                    outcome = game["outcome"]
+                    if outcome not in ("win", "loss", "draw", "no_result"):
+                        raise ValueError("invalid evaluation outcome")
+                    wins += outcome == "win"
+                    losses += outcome == "loss"
+                    draws += outcome == "draw"
+                    no_results += outcome == "no_result"
+                    forced_scored += int(game["forced_scored"])
+                    played += 1
+                    recording = recorder.save(game, played, candidate_color, game_seed)
+                    points = wins + 0.5 * (draws + no_results)
+                    if gating:
+                        decision = gatekeeper_decision(points, played, games,
+                                                       required_candidate_win_prop)
+                    report({"event": "evaluation_game", "game": played, "games": games,
+                            "wins": wins, "losses": losses, "draws": draws,
+                            "no_results": no_results, "truncated": forced_scored,
+                            "forced_scored": forced_scored, "candidate_points": points,
+                            "baseline_points": played - points, "target_points": target,
+                            "decision": decision,
+                            "candidate_color": "black" if candidate_color == 1 else "white",
+                            "game_seed": game_seed, "moves": game["moves"],
+                            "outcome": outcome, "game_forced_scored": game["forced_scored"],
+                            **recording})
+                    if gating and decision != "pending" and played < games:
+                        stop_reason = ("candidate_reached_target" if decision == "accepted"
+                                       else "candidate_cannot_reach_target")
+                        report({"event": "evaluation_stopped", "game": played, "games": games,
+                                "decision": decision, "reason": stop_reason,
+                                "candidate_points": points, "target_points": target})
+                        break
+                    next_count += 1
+                    if gating and decision != "pending":
+                        break
+
+                if gating and decision != "pending":
+                    # Future.cancel() cannot stop a game that has already started.
+                    # These games are excluded by the existing deterministic gate;
+                    # let their next neural request unwind the native search.
+                    cancelled.set()
+                    for future in pending:
+                        future.cancel()
+                    break
+
+                for _ in range(len(done)):
+                    submit_next()
+        rate = points / played
+        interval = wilson_interval(points, played)
+        elo = 400*math.log10(rate/(1-rate)) if 0 < rate < 1 else None
+        return {"games": games, "played": played, "completed": played,
+                "wins": wins, "losses": losses, "draws": draws, "no_results": no_results,
+                "truncated": forced_scored, "forced_scored": forced_scored,
+                "candidate_points": points, "baseline_points": played - points,
+                "winrate": rate, "confidence95": interval, "elo_difference": elo,
+                "seed": seed, "play_settings": settings, **recorder.summary(),
+                "inference": server.stats(),
+                "early_stopped": played < games, "stop_reason": stop_reason,
+                "gating": {"protocol": GATEKEEPER_PROTOCOL,
+                           "required_candidate_win_prop": required_candidate_win_prop,
+                           "target_points": target, "decision": decision} if gating else None}

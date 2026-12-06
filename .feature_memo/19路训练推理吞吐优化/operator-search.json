@@ -1,0 +1,743 @@
+{
+  "checkpoint_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "candidate_package": "runs/coreml/ops-c39d330519cb398359ed48d3fb9dbe62faa17cf339fc130b93ef251ac68425eb-split_projections-7cacf6adce.mlpackage",
+  "note": "Only the batch64 graph is replaced; smaller adaptive buckets keep the current graph.",
+  "workers": 8,
+  "searches_per_round": 16,
+  "simulations": 400,
+  "rounds": [
+    {
+      "round": 0,
+      "mode": "baseline",
+      "seconds": 19.145896666683257,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 53,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 53,
+          "forward_seconds": 16.770120502449572,
+          "batch_histogram": {
+            "7": 1,
+            "113": 2,
+            "128": 40,
+            "127": 5,
+            "22": 1,
+            "126": 2,
+            "32": 1,
+            "110": 1
+          },
+          "mean_batch_size": 120.83018867924528,
+          "positions_per_forward_second": 381.8696472136013,
+          "coreml": {
+            "calls": 103,
+            "positions": 6404,
+            "physical_positions": 6472,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9894932014833128
+          }
+        }
+      }
+    },
+    {
+      "round": 0,
+      "mode": "candidate",
+      "seconds": 18.956669209059328,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 53,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 52,
+          "forward_seconds": 16.351047126110643,
+          "batch_histogram": {
+            "7": 1,
+            "113": 2,
+            "128": 40,
+            "127": 5,
+            "22": 1,
+            "126": 3,
+            "16": 1
+          },
+          "mean_batch_size": 120.83018867924528,
+          "positions_per_forward_second": 391.65687375297125,
+          "coreml": {
+            "calls": 103,
+            "positions": 6404,
+            "physical_positions": 6456,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9919454770755886
+          }
+        }
+      }
+    },
+    {
+      "round": 1,
+      "mode": "candidate",
+      "seconds": 19.72365212487057,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 53,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 53,
+          "forward_seconds": 17.041739496868104,
+          "batch_histogram": {
+            "6": 1,
+            "98": 2,
+            "128": 38,
+            "127": 10,
+            "37": 1,
+            "31": 1
+          },
+          "mean_batch_size": 120.83018867924528,
+          "positions_per_forward_second": 375.7832351079486,
+          "coreml": {
+            "calls": 103,
+            "positions": 6404,
+            "physical_positions": 6504,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9846248462484625
+          }
+        }
+      }
+    },
+    {
+      "round": 1,
+      "mode": "baseline",
+      "seconds": 24.15901045780629,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 53,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 52,
+          "forward_seconds": 20.962806378491223,
+          "batch_histogram": {
+            "7": 1,
+            "113": 2,
+            "128": 40,
+            "127": 5,
+            "22": 1,
+            "126": 3,
+            "16": 1
+          },
+          "mean_batch_size": 120.83018867924528,
+          "positions_per_forward_second": 305.4934479846549,
+          "coreml": {
+            "calls": 103,
+            "positions": 6404,
+            "physical_positions": 6456,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9919454770755886
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "mode": "baseline",
+      "seconds": 21.82006399985403,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 53,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 53,
+          "forward_seconds": 18.6886054193601,
+          "batch_histogram": {
+            "5": 1,
+            "83": 2,
+            "128": 38,
+            "127": 10,
+            "52": 1,
+            "47": 1
+          },
+          "mean_batch_size": 120.83018867924528,
+          "positions_per_forward_second": 342.6686933721603,
+          "coreml": {
+            "calls": 103,
+            "positions": 6404,
+            "physical_positions": 6472,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9894932014833128
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "mode": "candidate",
+      "seconds": 19.26412562513724,
+      "identical_search": true,
+      "search_outputs": [
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "b0fbf16349f1c19d409f9ae30095b1f39bbb72dfe554600f9186f158495ad05e",
+          -0.9405201436386369,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "442bd358cc5ca9917b4d5f15f984c97055183c7a2eee6f390711f6397d9d3bca",
+          -0.9837348553321001,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "6f88ea421fcacaf3f5243e5866bf6482c08f687d81120205cfd0de872b94f7d3",
+          -0.9899121123288146,
+          400
+        ],
+        [
+          "7a8e878eb56e6ef401dc4f8c059d673a4c243d9ecde75a4644bdcac610f796fd",
+          -0.13158279748931742,
+          400
+        ]
+      ],
+      "inference": {
+        "model": {
+          "requests": 416,
+          "calls": 52,
+          "positions": 6404,
+          "max_batch_size": 128,
+          "cross_client_batches": 52,
+          "forward_seconds": 16.744294662959874,
+          "batch_histogram": {
+            "8": 2,
+            "128": 44,
+            "126": 6
+          },
+          "mean_batch_size": 123.15384615384616,
+          "positions_per_forward_second": 382.45863017247996,
+          "coreml": {
+            "calls": 102,
+            "positions": 6404,
+            "physical_positions": 6416,
+            "batch_sizes": [
+              1,
+              8,
+              16,
+              32,
+              64
+            ],
+            "layout": "auto",
+            "utilization": 0.9981296758104738
+          }
+        }
+      }
+    }
+  ]
+}

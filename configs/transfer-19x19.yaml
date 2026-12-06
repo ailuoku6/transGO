@@ -1,0 +1,28 @@
+# Initialize with scripts/initialize_transfer.py before starting loop.
+board_size: 19
+komi: 7.5
+rules: chinese-area-psk
+device: auto
+seed: 42
+model:
+  width: 192
+  layers: 8
+  heads: 6
+  window: 5
+  global_every: 2
+search:
+  simulations: 400
+  batch_size: 16
+  temperature_moves: 20
+train:
+  backend: mlx
+  batch_size: 32
+  lr: 0.0001
+  replay_positions: 100000
+  policy_soft_weight: 0.25
+  policy_soft_exponent: 0.25
+  value_label_smoothing: 0.02
+  ownership_label_smoothing: 0.02
+  ownership_neutral_smoothing: 0.15
+  score_robust_weight: 0.25
+  score_student_t_df: 5.0

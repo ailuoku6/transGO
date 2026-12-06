@@ -42,27 +42,44 @@ class PolicyValueNet(nn.Module):
         self.score = nn.Linear(d, 2)
         self.ownership = nn.Linear(d, 3)
         self.moves = nn.Linear(d, 1)
+        # Geometry has no learned state. Keep it out of checkpoint/state_dict
+        # while reusing device tensors throughout a training phase.
+        self.register_buffer("_coordinates", None, persistent=False)
+        self.register_buffer("_local_mask", None, persistent=False)
+        self._geometry_key = None
+
+    def _geometry(self, features):
+        n = features.shape[-1]
+        key = (n, features.device, features.dtype, self.config.window)
+        if self._geometry_key != key:
+            # A cache first built during inference must remain usable by
+            # autograd later (position.weight needs the coordinates).
+            with torch.inference_mode(False), torch.no_grad():
+                axis = torch.linspace(-1, 1, n, device=features.device, dtype=features.dtype)
+                row, col = torch.meshgrid(axis, axis, indexing="ij")
+                self._coordinates = torch.stack(
+                    [row, col, (math.pi*row).sin(), (math.pi*row).cos(),
+                     (math.pi*col).sin(), (math.pi*col).cos()], dim=-1).reshape(n*n, 6)
+                ij = torch.arange(n, device=features.device)
+                rr, cc = torch.meshgrid(ij, ij, indexing="ij")
+                points = torch.stack([rr.flatten(), cc.flatten()], dim=1)
+                distant = (points[:, None] - points[None, :]).abs().amax(-1) > self.config.window // 2
+                mask = torch.zeros(n*n+1, n*n+1, dtype=torch.bool, device=features.device)
+                mask[:-1, :-1] = distant
+                # Pass cannot become a global shortcut on local-only blocks.
+                mask[-1, :-1] = True
+                mask[:-1, -1] = True
+                self._local_mask = mask
+            self._geometry_key = key
+        return self._coordinates, self._local_mask
 
     def forward(self, features, legal_mask=None):
         b, _, n, m = features.shape
         if n != m or features.shape[1] != self.config.channels:
             raise ValueError("expected [batch,21,N,N]")
-        axis = torch.linspace(-1, 1, n, device=features.device, dtype=features.dtype)
-        row, col = torch.meshgrid(axis, axis, indexing="ij")
-        coords = torch.stack([row, col, (math.pi*row).sin(), (math.pi*row).cos(),
-                              (math.pi*col).sin(), (math.pi*col).cos()], dim=-1).reshape(n*n, 6)
+        coords, local_mask = self._geometry(features)
         x = self.stem(features).flatten(2).transpose(1, 2) + self.position(coords)
-        # Pass token gets board context on every global-attention block.
         x = torch.cat([x, self.pass_token.expand(b, -1, -1)], dim=1)
-        ij = torch.arange(n, device=features.device)
-        rr, cc = torch.meshgrid(ij, ij, indexing="ij")
-        points = torch.stack([rr.flatten(), cc.flatten()], dim=1)
-        distant = (points[:, None] - points[None, :]).abs().amax(-1) > self.config.window // 2
-        local_mask = torch.zeros(n*n+1, n*n+1, dtype=torch.bool, device=features.device)
-        local_mask[:-1, :-1] = distant
-        # Prevent pass from becoming a global shortcut on local-only blocks.
-        local_mask[-1, :-1] = True
-        local_mask[:-1, -1] = True
         for i, block in enumerate(self.blocks):
             x = block(x, None if (i+1) % self.config.global_every == 0 else local_mask)
         x = self.norm(x)

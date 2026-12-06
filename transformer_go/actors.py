@@ -33,7 +33,11 @@ def _load_actor(raw, checkpoint, requested_device=None, evaluator_options=None):
         model = PolicyValueNet(config.model).to(device)
         version = "untrained"
     evaluator = Evaluator(model, device, **options)
-    evaluator.prepare(config.board_size)
+    try:
+        evaluator.prepare(config.board_size)
+    except BaseException:
+        evaluator.close()
+        raise
     return config, evaluator, version
 
 
@@ -82,30 +86,32 @@ def generate_parallel(config, checkpoint, output, games, workers, seed=None, min
     validate_min_moves(config.board_size, min_moves)
     requested_seed = config.seed if seed is None else seed
     config, evaluator, version = _load_actor(config.to_dict(), checkpoint, device, evaluator_options)
-    validate_min_moves(config.board_size, min_moves)
-    base_seed = reserve_seed_block(output, games * MAX_ATTEMPTS_PER_GAME, requested_seed)
-    worker_count = min(games, workers)
-    results = [None] * games
-    futures = {}
-    context = multiprocessing.get_context("spawn")
-    with InferenceServer({"selfplay": evaluator}, worker_count, context,
-                         inference_batch_size, inference_wait_ms) as server, ProcessPoolExecutor(
-        max_workers=worker_count,
-        mp_context=context,
-        initializer=_init_actor,
-        initargs=(config.to_dict(), server.channels, version),
-    ) as pool:
-        for i in range(games):
-            future = pool.submit(_actor_game_task, output, selfplay_game_seed(base_seed, i),
-                                 min_moves, score_utility, selfplay_policy, True)
-            futures[future] = i
-        for future in as_completed(futures):
-            index = futures[future]
-            paths, events = future.result()
-            results[index] = paths
-            for event in events:
-                report(event)
-    report({"event": "inference_summary", "phase": "selfplay", "models": server.stats(),
-            "backend": evaluator.backend,
-            "max_batch_size": inference_batch_size, "max_wait_ms": inference_wait_ms})
-    return [path for paths in results for path in paths]
+    with evaluator:
+        validate_min_moves(config.board_size, min_moves)
+        base_seed = reserve_seed_block(output, games * MAX_ATTEMPTS_PER_GAME, requested_seed)
+        worker_count = min(games, workers)
+        results = [None] * games
+        futures = {}
+        context = multiprocessing.get_context("spawn")
+        with InferenceServer({"selfplay": evaluator}, worker_count, context,
+                             inference_batch_size, inference_wait_ms,
+                             report=report, phase="selfplay") as server, ProcessPoolExecutor(
+            max_workers=worker_count,
+            mp_context=context,
+            initializer=_init_actor,
+            initargs=(config.to_dict(), server.channels, version),
+        ) as pool:
+            for i in range(games):
+                future = pool.submit(_actor_game_task, output, selfplay_game_seed(base_seed, i),
+                                     min_moves, score_utility, selfplay_policy, True)
+                futures[future] = i
+            for future in as_completed(futures):
+                index = futures[future]
+                paths, events = future.result()
+                results[index] = paths
+                for event in events:
+                    report(event)
+        report({"event": "inference_summary", "phase": "selfplay", "models": server.stats(),
+                "backend": evaluator.backend,
+                "max_batch_size": server.max_batch_size, "max_wait_ms": inference_wait_ms})
+        return [path for paths in results for path in paths]

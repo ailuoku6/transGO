@@ -1,0 +1,218 @@
+{
+  "checkpoint": "runs/transfer-19x19/initial.pt",
+  "sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "sgf": "runs/transfer-19x19/replay/5a9a359f-61f9-4bd8-aaf5-ea20394eda30.sgf",
+  "board_plies": [
+    0,
+    100,
+    200,
+    300
+  ],
+  "versions": {
+    "torch": "2.14.1",
+    "coremltools": "9.0",
+    "mlx": "0.32.5",
+    "mlx-metal": "0.32.5"
+  },
+  "phase": "mlx",
+  "repetitions": 11,
+  "records": [
+    {
+      "batch": 16,
+      "device": "gpu",
+      "mode": "fused_pad",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [
+          0.023440958000719547,
+          0.02780016604810953,
+          0.027225499972701073,
+          0.029139666352421045,
+          0.030565958004444838,
+          0.03289108304306865,
+          0.033735707867890596,
+          0.0381142501719296,
+          0.03734691580757499,
+          0.042929917108267546,
+          0.04335541604086757
+        ],
+        "candidate": [
+          0.023491582833230495,
+          0.023619249928742647,
+          0.025901209097355604,
+          0.027080792002379894,
+          0.028105624951422215,
+          0.028486833907663822,
+          0.029790083412081003,
+          0.031991541385650635,
+          0.034912040922790766,
+          0.03563004219904542,
+          0.04225287493318319
+        ]
+      },
+      "prepare_seconds": 0.1365346247330308,
+      "comparison": {
+        "raw": {
+          "policy_logits": 0.0625,
+          "value_logits": 0.0048828125,
+          "score_mean": 0.00018310546875,
+          "score_logvar": 0.0078125,
+          "ownership_logits": 0.0234375,
+          "moves_left": 0.0007550716400146484
+        },
+        "probabilities": {
+          "policy_logits": 0.001607351005077362,
+          "value_logits": 0.0008884668350219727,
+          "ownership_logits": 0.0033504366874694824
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.0401763916015625,
+          "value_logits": 0.010200679302215576,
+          "score_mean": 8.910894393920898e-05,
+          "score_logvar": 0.01213979721069336,
+          "ownership_logits": 0.012468427419662476,
+          "moves_left": 0.0010813474655151367
+        },
+        "probabilities": {
+          "policy_logits": 0.0022378191351890564,
+          "value_logits": 0.001894533634185791,
+          "ownership_logits": 0.0031243562698364258
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "baseline_fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03917694091796875,
+          "value_logits": 0.005806148052215576,
+          "score_mean": 9.399652481079102e-05,
+          "score_logvar": 0.004512310028076172,
+          "ownership_logits": 0.012882709503173828,
+          "moves_left": 0.00038546323776245117
+        },
+        "probabilities": {
+          "policy_logits": 0.002067252993583679,
+          "value_logits": 0.0010060667991638184,
+          "ownership_logits": 0.002120077610015869
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "median_ms": {
+        "baseline": 32.89108304306865,
+        "candidate": 28.486833907663822
+      },
+      "paired_median_speedup": 1.0875388132188863,
+      "paired_ratio_range": [
+        0.9978449799287541,
+        1.204879771638825
+      ],
+      "candidate_wins": 10,
+      "positions_per_second": 561.662979180551,
+      "accepted_numeric": true
+    },
+    {
+      "batch": 64,
+      "device": "gpu",
+      "mode": "fused_pad",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [
+          0.20526537531986833,
+          0.1805848339572549,
+          0.17168391682207584,
+          0.16504399990662932,
+          0.16626508394256234,
+          0.1682517919689417,
+          0.16921245772391558,
+          0.1774151660501957,
+          0.216561249922961,
+          0.19345679227262735,
+          0.19295475026592612
+        ],
+        "candidate": [
+          0.19053012505173683,
+          0.18496624985709786,
+          0.16624712478369474,
+          0.16443129209801555,
+          0.16382537502795458,
+          0.16431208280846477,
+          0.1729083750396967,
+          0.17251216666772962,
+          0.22630391595885158,
+          0.18607000028714538,
+          0.19548270758241415
+        ]
+      },
+      "prepare_seconds": 0.3129674578085542,
+      "comparison": {
+        "raw": {
+          "policy_logits": 0.0625,
+          "value_logits": 0.01318359375,
+          "score_mean": 0.0001068115234375,
+          "score_logvar": 0.015625,
+          "ownership_logits": 0.018798828125,
+          "moves_left": 0.0007550716400146484
+        },
+        "probabilities": {
+          "policy_logits": 0.001603536307811737,
+          "value_logits": 0.002485036849975586,
+          "ownership_logits": 0.003715217113494873
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.0401763916015625,
+          "value_logits": 0.010200679302215576,
+          "score_mean": 8.910894393920898e-05,
+          "score_logvar": 0.01213979721069336,
+          "ownership_logits": 0.012468427419662476,
+          "moves_left": 0.0010813474655151367
+        },
+        "probabilities": {
+          "policy_logits": 0.0022378191351890564,
+          "value_logits": 0.001894533634185791,
+          "ownership_logits": 0.0031243562698364258
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "baseline_fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03917694091796875,
+          "value_logits": 0.0031762123107910156,
+          "score_mean": 0.00015868619084358215,
+          "score_logvar": 0.0034852027893066406,
+          "ownership_logits": 0.018203258514404297,
+          "moves_left": 0.0008448958396911621
+        },
+        "probabilities": {
+          "policy_logits": 0.002216711640357971,
+          "value_logits": 0.0005905032157897949,
+          "ownership_logits": 0.003988146781921387
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "median_ms": {
+        "baseline": 177.4151660501957,
+        "candidate": 172.9083750396967
+      },
+      "paired_median_speedup": 1.0148921308081331,
+      "paired_ratio_range": [
+        0.9569487518825699,
+        1.0773381651018719
+      ],
+      "candidate_wins": 7,
+      "positions_per_second": 370.1382306398214,
+      "accepted_numeric": true
+    }
+  ],
+  "completed": true
+}

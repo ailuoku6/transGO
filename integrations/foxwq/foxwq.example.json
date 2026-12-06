@@ -1,0 +1,10 @@
+{
+  "checkpoint": "runs/zero-9x9/best.pt",
+  "config": "configs/tiny.yaml",
+  "inference_backend": "torch",
+  "coreml_execution": "ane",
+  "simulations": 200,
+  "max_move_time": 5.0,
+  "host": "127.0.0.1",
+  "port": 6712
+}

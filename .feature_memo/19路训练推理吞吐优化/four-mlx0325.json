@@ -1,0 +1,240 @@
+{
+  "checkpoint": "runs/transfer-19x19/initial.pt",
+  "sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "sgf": "runs/transfer-19x19/replay/5a9a359f-61f9-4bd8-aaf5-ea20394eda30.sgf",
+  "board_plies": [
+    0,
+    100,
+    200,
+    300
+  ],
+  "versions": {
+    "torch": "2.14.1",
+    "coremltools": "9.0",
+    "mlx": "0.32.5",
+    "mlx-metal": "0.32.5"
+  },
+  "phase": "mlx",
+  "repetitions": 11,
+  "records": [
+    {
+      "batch": 16,
+      "device": "gpu",
+      "mode": "default",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [
+          0.02364175021648407,
+          0.026480541098862886,
+          0.026484041940420866,
+          0.02962358295917511,
+          0.03002079203724861,
+          0.03121899999678135,
+          0.03269795794039965,
+          0.035174916964024305,
+          0.036142750177532434,
+          0.0395798753015697,
+          0.04183749994263053
+        ],
+        "candidate": [
+          0.027255499735474586,
+          0.027116124983876944,
+          0.030146416276693344,
+          0.03064254205673933,
+          0.031748791225254536,
+          0.03294304199516773,
+          0.03548891702666879,
+          0.037482124753296375,
+          0.03931983420625329,
+          0.043126124888658524,
+          0.045653417240828276
+        ]
+      },
+      "prepare_seconds": 3.58243754087016,
+      "comparison": {
+        "raw": {
+          "policy_logits": 0.0625,
+          "value_logits": 0.00390625,
+          "score_mean": 0.00018310546875,
+          "score_logvar": 0.00390625,
+          "ownership_logits": 0.021484375,
+          "moves_left": 0.00022149085998535156
+        },
+        "probabilities": {
+          "policy_logits": 0.001047598198056221,
+          "value_logits": 0.0001442432403564453,
+          "ownership_logits": 0.005768179893493652
+        },
+        "passed": false,
+        "bitwise_equal": false
+      },
+      "fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03708648681640625,
+          "value_logits": 0.006294429302215576,
+          "score_mean": 8.910894393920898e-05,
+          "score_logvar": 0.008418560028076172,
+          "ownership_logits": 0.012103676795959473,
+          "moves_left": 0.0005930662155151367
+        },
+        "probabilities": {
+          "policy_logits": 0.002060249447822571,
+          "value_logits": 0.0011503100395202637,
+          "ownership_logits": 0.005104869604110718
+        },
+        "passed": false,
+        "bitwise_equal": false
+      },
+      "baseline_fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03917694091796875,
+          "value_logits": 0.005806148052215576,
+          "score_mean": 9.399652481079102e-05,
+          "score_logvar": 0.004512310028076172,
+          "ownership_logits": 0.012882709503173828,
+          "moves_left": 0.00038546323776245117
+        },
+        "probabilities": {
+          "policy_logits": 0.002067252993583679,
+          "value_logits": 0.0010060667991638184,
+          "ownership_logits": 0.002120077610015869
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "median_ms": {
+        "baseline": 31.21899999678135,
+        "candidate": 32.94304199516773
+      },
+      "paired_median_speedup": 0.9213568820887991,
+      "paired_ratio_range": [
+        0.867412098326452,
+        0.9765606669318728
+      ],
+      "candidate_wins": 0,
+      "positions_per_second": 485.68678030240704,
+      "accepted_numeric": false
+    },
+    {
+      "batch": 16,
+      "device": "gpu",
+      "mode": "fused",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [],
+        "candidate": []
+      },
+      "error": "ValueError: [scaled_dot_product_attention] force_fused=True but no fused kernel is available: the full attention kernel supports head dims {64, 72, 80, 96, 128, 192, 256} with matching query/value dims, or (query, value) head dims (96, 64), plus head dim 512 on NAX GPUs (float32 also requires TF32); got query head dim 32 and value head dim 32."
+    },
+    {
+      "batch": 64,
+      "device": "gpu",
+      "mode": "default",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [
+          0.13965133391320705,
+          0.2218066668137908,
+          0.22714133374392986,
+          0.1878686249256134,
+          0.17982524959370494,
+          0.16424449998885393,
+          0.16235250001773238,
+          0.1649293340742588,
+          0.17809970770031214,
+          0.18631020793691278,
+          0.18735033320263028
+        ],
+        "candidate": [
+          0.18801487516611814,
+          0.21388950012624264,
+          0.24827437521889806,
+          0.22860924992710352,
+          0.19540520943701267,
+          0.18750275019556284,
+          0.1859220420010388,
+          0.18170483270660043,
+          0.23660341603681445,
+          0.2202300406061113,
+          0.21612937469035387
+        ]
+      },
+      "prepare_seconds": 1.210092708002776,
+      "comparison": {
+        "raw": {
+          "policy_logits": 0.0625,
+          "value_logits": 0.00927734375,
+          "score_mean": 0.0001983642578125,
+          "score_logvar": 0.0078125,
+          "ownership_logits": 0.01953125,
+          "moves_left": 0.0002518296241760254
+        },
+        "probabilities": {
+          "policy_logits": 0.0009282445535063744,
+          "value_logits": 0.0017408132553100586,
+          "ownership_logits": 0.009089350700378418
+        },
+        "passed": false,
+        "bitwise_equal": false
+      },
+      "fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03708648681640625,
+          "value_logits": 0.006294429302215576,
+          "score_mean": 8.910894393920898e-05,
+          "score_logvar": 0.008418560028076172,
+          "ownership_logits": 0.012103676795959473,
+          "moves_left": 0.0005930662155151367
+        },
+        "probabilities": {
+          "policy_logits": 0.002060249447822571,
+          "value_logits": 0.0011503100395202637,
+          "ownership_logits": 0.005104869604110718
+        },
+        "passed": false,
+        "bitwise_equal": false
+      },
+      "baseline_fp32_comparison": {
+        "raw": {
+          "policy_logits": 0.03917694091796875,
+          "value_logits": 0.0031762123107910156,
+          "score_mean": 0.00015868619084358215,
+          "score_logvar": 0.0034852027893066406,
+          "ownership_logits": 0.018203258514404297,
+          "moves_left": 0.0008448958396911621
+        },
+        "probabilities": {
+          "policy_logits": 0.002216711640357971,
+          "value_logits": 0.0005905032157897949,
+          "ownership_logits": 0.003988146781921387
+        },
+        "passed": true,
+        "bitwise_equal": false
+      },
+      "median_ms": {
+        "baseline": 179.82524959370494,
+        "candidate": 213.88950012624264
+      },
+      "paired_median_speedup": 0.8732288988996005,
+      "paired_ratio_range": [
+        0.7427674740619321,
+        1.0370152189933366
+      ],
+      "candidate_wins": 1,
+      "positions_per_second": 299.2199241301031,
+      "accepted_numeric": false
+    },
+    {
+      "batch": 64,
+      "device": "gpu",
+      "mode": "fused",
+      "baseline": "coreml_channel",
+      "times": {
+        "baseline": [],
+        "candidate": []
+      },
+      "error": "ValueError: [scaled_dot_product_attention] force_fused=True but no fused kernel is available: the full attention kernel supports head dims {64, 72, 80, 96, 128, 192, 256} with matching query/value dims, or (query, value) head dims (96, 64), plus head dim 512 on NAX GPUs (float32 also requires TF32); got query head dim 32 and value head dim 32."
+    }
+  ],
+  "completed": true
+}

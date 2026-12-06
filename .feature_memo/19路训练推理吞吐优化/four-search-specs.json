@@ -1,0 +1,10 @@
+[
+  {"name": "production"},
+  {"name": "barrier_control", "ane": "channel", "gpu": "channel"},
+  {"name": "head_only", "ane": "heads1", "gpu": "channel"},
+  {"name": "gpu_only", "ane": "channel", "gpu": "linear"},
+  {"name": "async_only", "ane": "channel", "gpu": "channel", "async": true},
+  {"name": "metal_only", "ane": "channel", "gpu": "mlx:metal_local", "diagnostic_only": true},
+  {"name": "all_four", "ane": "heads1", "gpu": "mlx:metal_local", "async": true, "diagnostic_only": true},
+  {"name": "gpu_async", "ane": "channel", "gpu": "linear", "async": true}
+]

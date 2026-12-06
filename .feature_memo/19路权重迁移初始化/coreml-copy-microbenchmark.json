@@ -1,0 +1,7 @@
+{
+  "old_median_us": 153.5413321107626,
+  "new_median_us": 20.45859582722187,
+  "note": "Isolated full-batch input/output copies, excludes Core ML prediction and finite checks; batch64, 19x19.",
+  "input_bytes": 1940736,
+  "output_bytes": 371456
+}

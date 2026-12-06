@@ -2,7 +2,7 @@
 
 采用 AlphaGo Zero 式纯自博弈训练：网络从随机权重启动，训练数据全部来自自身 MCTS 对局。
 
-Python / PyTorch Transformer 策略价值网络，C++17 围棋规则和批量 PUCT 蒙特卡洛树搜索。macOS 默认通过 **PyTorch MPS（Metal GPU）** 运行网络推理和训练，也可选择 **Core ML（CPU + Apple Neural Engine/NPU）** 进行网络推理；规则和搜索运行在 CPU。`device: auto` 优先选择 MPS，再选择 CUDA、CPU；`device: mps` 会在 Metal 不可用时明确报错。
+Python / PyTorch Transformer 策略价值网络，C++17 围棋规则和批量 PUCT 蒙特卡洛树搜索。macOS 默认通过 **PyTorch MPS（Metal GPU）** 运行网络推理和训练，也可选择 **Core ML（GPU + Apple Neural Engine/NPU 双进程）** 进行网络推理；规则和搜索运行在 CPU。`device: auto` 优先选择 MPS，再选择 CUDA、CPU；`device: mps` 会在 Metal 不可用时明确报错。
 
 这是一版可运行的工程闭环，尚未经过足够数据训练，附带的 smoke checkpoint 仅用于验证流程，没有棋力保证。完整研究方案见 [TECHNICAL_PLAN.md](TECHNICAL_PLAN.md)，实现状态见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
 
@@ -50,15 +50,48 @@ Apple Silicon、macOS 13+ 可安装可选依赖，在现有推理命令后添加
   --inference-backend coreml --coreml-batch-size 16
 ```
 
-`selfplay`、`eval`、`loop`、`play`、`gtp`、`json-rpc` 和 `benchmark` 均支持这些后端选项。默认仍是 `torch`，旧命令及 checkpoint/replay schema 不变；不需要修改 `device` 为 `npu`。自博弈/评估的并行 CPU worker 仍共用父进程中的集中推理服务。`loop` 当前按阶段执行，训练阶段使用 MPS、推理阶段使用 Core ML，并非 GPU/NPU 同时训练。
+`selfplay`、`eval`、`loop`、`play`、`gtp`、`json-rpc` 和 `benchmark` 均支持这些后端选项。默认仍是 `torch`，旧命令及 checkpoint/replay schema 不变；不需要修改 `device` 为 `npu`。自博弈/评估的并行 CPU worker 仍共用父进程中的集中推理服务。`loop` 当前按阶段执行，训练阶段使用 PyTorch MPS 或 MLX Metal、推理阶段使用 Core ML 双设备；训练和推理仍按阶段执行。
 
-Core ML 用 `CPU_AND_NE` 允许 CPU 与 Neural Engine 执行，禁用 GPU；这不是 NPU 独占模式，具体分配由 macOS 决定。`doctor.coreml.hardware_eligible` 仅报告平台条件，`ane_execution_verified: false` 表示 doctor 未分析模型执行；可用 `benchmark --coreml-compute-plan` 查看该模型的静态 `preferred_operations`。它也不是实时 NPU 利用率，`runtime_utilization_measured` 明确为 false。旧系统不支持执行计划时返回诊断原因，不影响正常预测。
+Core ML 推理默认 `--coreml-execution dual`：GPU（`CPU_AND_GPU`）使用独立 linear 导出，NPU（`CPU_AND_NE`）保留 ANE 布局。集中推理服务使用独立设备队列，每设备最多 16 行、一个在途任务；设备返回即可响应对应 worker 并接下一批，不等待另一设备。两个进程使用同一冻结权重版本；评估中的 candidate/baseline 复用这两个进程，按模型键隔离。`--coreml-execution ane` 恢复原单 NPU 路径。两个设置都允许 CPU 参与，不代表设备独占或实时利用率已验证。
 
-推理导出为 FP16 计算、float32 输入/输出，保留全部预测头；合法着 mask、softmax、WDL 价值组合仍在 CPU 执行。每种棋盘尺寸按需生成固定形状模型，batch 默认 16，不足补零、超过拆分，返回时去掉补齐行。可以尝试 `--coreml-batch-size 1/4/16`，单局小批请求与多进程合批的最佳设置不同。`--inference-batch-size` 仍是集中服务的跨局面收集上限，含义不变。
+并行自博弈/评估按模型和棋盘形状合批，默认每设备批量上限为 `min(16, --coreml-batch-size, --inference-batch-size)`；原命令即使传入 64/128 也会自动使用 16/16 队列。超过服务上限的请求由 worker 分段并恢复原顺序。日志 `scheduler=independent-device-queues`、`device_batch_sizes`、`device_dispatches`、`coreml.gpu_layout=linear` 和 `devices.ane/gpu` 可确认实际路径。异步 `forward_seconds` 是并发设备区间之和，可能超过墙钟，不能当作耗时占比。单进程直接预测 API 仍按预热/在线估计分配设备并同步返回完整结果，物理批量也不超过 16。单设备运行失败或超时会明确报错并回收两个进程，不静默切换计算路径。每个推理阶段结束后释放设备进程，再进入MLX训练。
+
+MCTS 搜索只从设备进程回传策略、胜负和分数三个输出头，19路返回数组字节量减少约75%；分析/判局接口仍取得完整六头。网络计算和全部输出的有限值检查保持原样。满物理批量直接使用连续输入，尾批继续补齐；`input_bytes` / `returned_bytes` 记录实际输入和返回数组大小。默认仍用管道传输，共享内存实验未显示稳定搜索收益，未默认启用。
+
+首次加载会为两个设备编译/预热所有批量，启动时间和内存高于单设备。GPU与NPU输出存在浮点差异；双设备不承诺与单NPU搜索结果逐位一致，也尚未证明长期棋力非劣。该模式不改变搜索次数、自博弈局数、训练步数或晋级规则。2026-12-06 的两轮 8盘×16手实验中，GPU 独立图＋异步16/16平均85.762→59.896秒，吞吐约+43.2%，这是短对局前缀结果；扩大数值检查存在部分概率差超过0.005，用户已明确要求接入，长期棋力非劣性尚未验证。详见 `.feature_memo/19路训练推理吞吐优化/四方案实测报告.md`。
+
+`doctor.coreml.hardware_eligible` 仅报告平台条件；静态设备计划请使用 `benchmark --coreml-execution ane --coreml-compute-plan`。双设备模式不在父进程额外加载第三个设备运行时，报告执行模式和设备允许集合，不伪装成实时NPU利用率。
+
+推理导出为 FP16 计算、float32 输入/输出，保留全部预测头；合法着 mask、softmax、WDL 价值组合仍在 CPU 执行。`--coreml-batch-size` 默认 16；dual 路径将物理上限限制为 16，ane 路径继续使用指定值。默认 `--coreml-batching adaptive` 在最大值内准备 1、8、16、32 等固定批量，选择能容纳请求的最小模型；超过最大值拆分，尾批也选择小模型，避免把单局请求补成大批。`--coreml-batching fixed` 可恢复全部补齐到最大批量的对照行为。`--inference-batch-size` 是集中服务上限，dual 实际采用它与每设备 16 行上限的较小值。显式开启精确输入缓存时，dual 为每设备分别维护缓存，避免混用不同设备的浮点结果。
+
+默认 `--coreml-layout auto` 对 19 路使用通道优先布局，把线性投影等价改写为 1×1 卷积，保留原 LayerNorm、显式注意力和局部 mask；其他尺寸沿用原布局。`--coreml-layout linear` 可恢复原导出，`channel_first` 可显式选择新布局。新布局使用独立缓存。M5 上的固定权重实测：满批 64 的预测约 198→160 ms；8 worker、400 次搜索的 16 次搜索任务约 24.0→20.0 秒，吞吐约提升 20%，该组搜索策略与价值输出完全一致。局部基准不等于完整对局或每轮训练用时，详见 `.feature_memo/19路训练推理吞吐优化/验证报告.md`。
+
+19路、物理batch64的通道优先导出还会将QKV和前馈门控投影分别执行，去掉16个显式split。固定实际权重的配对单批测量约提升2.5%～3.2%，七种请求长度的六个输出头与旧图逐位一致，三轮8进程MCTS策略和值一致。其他批量继续原图；64批量使用新的缓存指纹，首次有编译成本。低层 `CoreMLBackend(..., split_projections=False)` 可恢复上一版图做对照。算子、局部分块和设备分配的详细实验见 `.feature_memo/19路训练推理吞吐优化/算子级验证报告.md`。
+
+可选 `--inference-cache-size 16384` 启用每个模型独立的精确输入 LRU 缓存，默认 `0` 关闭。键包含全部特征历史、合法动作 mask、shape 和 dtype，条目 payload 上限每模型 128 MiB（Python 对象和临时数组另占内存）；模型更新会失效。真实 19 路八局各 16 手自博弈短测只免除约 5.5% 的网络输入，耗时基本不变，因此不默认启用。不同后端/批量的浮点舍入仍需验证，精确键不等于跨后端数值保证。
+
+10倍目标的追加审计见 `.feature_memo/19路训练推理吞吐优化/10倍目标全链路审计.md`。真实八局各16手前缀约97%的时间在推理forward；当前没有达到端到端10倍。GPU FP16映射有约2.2倍单批候选收益，但输出舍入改变，尚未通过训练非劣性验证；GPU完整FP32更慢。生产默认仍使用已验证的CPU_AND_NE路径。
 
 转换结果默认缓存到 `runs/coreml/`，由权重、模型结构、棋盘尺寸、batch、导出及软件版本区分；可用 `--coreml-cache-dir` 改路径。首次转换和系统编译有额外启动耗时，每轮 candidate 权重变化需要新的转换。并行模式会在启动 worker 前准备模型，避免首次编译耗尽推理 RPC 超时。显式选择 Core ML 时，依赖、平台或预测失败会报错，不会静默切回 PyTorch。
 
+自适应批量会增加首次准备时间与缓存空间；本机首次准备 19 路的 1/8/16/32/64 五种新图约 171 秒，长时间运行时摊薄这项成本。集中推理每约 30 秒输出 `inference_progress`，包含实际批量分布、预测耗时和 Core ML 有效行数/物理执行行数；`iteration-*.json` 记录自博弈、训练、评估的分阶段时间。实际合批已充分时，继续增加 worker 的收益会变小。
+
 本机现有 9x9、192 维/8 层、step 327000 的 best 权重，在空盘、200 次搜索、预热后测量 3 次，MPS 搜索耗时中位数为 0.320 秒，Core ML batch 16 为 0.104 秒（约 3.1 倍）；Core ML 静态计划有 225 个算子首选 Neural Engine。batch 1 中位数约 0.205 秒。此为单一局面和本机的局部基准，不代表完整自博弈/训练吞吐或棋力提升，也没有测量功耗。该次空盘的 policy/value/score 最大绝对误差约为 `3.9e-4 / 9.0e-4 / 2.8e-5`。原始结果在 `.feature_memo/Mac神经网络引擎支持/benchmark.json`。
+
+2026-12-06 对实际 19 路迁移权重验证了 Core ML 原生 SDPA。全层原生 SDPA 虽可转换并映射到 ANE，但带局部 mask 的层在本机运行时未通过数值验证，输出接近全局注意力；因此该路径不用于训练或对弈。保留的 `sdpa_global` 对照路径仅将无 mask 的全局层替换为原生 SDPA，局部层保持显式实现。batch 16/32/64 的多轮交替测量未确认稳定吞吐收益，因此 `--inference-backend coreml` 继续默认使用显式注意力，不自动切换。分块 Query 的内存优化对照也未确认稳定加速。原始测量和结论见 `.feature_memo/19路权重迁移初始化/SDPA验证报告.md`。
+
+已优化默认 Core ML 路径的内存复制：满批输入直接使用连续数组，只有不足批才补零；输出直接写入拥有独立内存的结果数组，省去逐块复制后再次拼接；集中推理和远程响应的单请求路径跳过多余拼接。CPU softmax 微测为几十微秒，当前保留 PyTorch 实现。`--coreml-compute-plan` 包含按算子分类的设备偏好，以及系统提供时的 `estimated_cost_weights`。这些是静态计划和相对成本估算，`runtime_operator_latency_measured: false` 明确表示没有逐算子实测耗时，也不是硬件利用率。`--coreml-layout linear` 可以继续复用原有显式图的缓存。
+
+可复现的原生 SDPA / 分块对照命令（需要 Apple Silicon；`sdpa_global` 需要 macOS 15+）：
+
+```bash
+.venv/bin/python -m benchmarks.coreml_attention \
+  --checkpoint runs/transfer-19x19/initial.pt \
+  --batches 16 32 64 --attention explicit sdpa_global chunked \
+  --repetitions 17 --output runs/transfer-19x19/analysis/coreml-attention.json
+```
+
+可用 `--sgf PATH` 加入真实棋谱的第 100/200/300 手局面；不提供时只测空盘。该工具不修改训练权重或 replay，先验证各预测头及相对显式实现的概率/分数误差，再交替计时并输出设备计划；验证失败会返回非零状态。启动、转换、设备计划分析与稳定预测计时分开记录。测试期间其他进程若同时使用 ANE，会影响耗时，因此不要把单次结果当作完整自博弈速度。
 
 验证命令：
 
@@ -85,7 +118,7 @@ TRANSFORMER_GO_TEST_COREML=1 .venv/bin/python -m pytest tests/test_coreml.py -q 
   --resume runs/demo/model.pt --output runs/demo/model.pt --steps 5
 ```
 
-`smoke.yaml` 使用 3x3、41,610 参数网络、每步 8 次模拟，以快速验证接口。正式实验使用 `configs/tiny.yaml`：9x9、192 维、8 层、每步 200 次模拟。13x13、19x19 可以复制配置修改 `board_size`，同一网络支持动态尺寸；训练回放每次只采样指定棋盘尺寸。
+`smoke.yaml` 使用 3x3、41,610 参数网络、每步 8 次模拟，以快速验证接口。正式实验使用 `configs/tiny.yaml`：9x9、192 维、8 层、每步 200 次模拟。19x19 从零训练可使用 `configs/zero-19x19.yaml`，见下文；同一网络支持动态尺寸，训练回放每次只采样指定棋盘尺寸。
 
 无需手动串联各步骤的闭环命令：
 
@@ -113,6 +146,79 @@ TRANSFORMER_GO_TEST_COREML=1 .venv/bin/python -m pytest tests/test_coreml.py -q 
 `--eval-games 50` 仍然可以用于较快评估；在默认 0.5 门槛下，50 盘完整比赛至少需要 25 个 match points，25 胜 25 负也会晋级。由于 gatekeeper 会提前停止，实际完成的对局数可能小于上限，iteration JSON 的 `played`、`candidate_points`、`target_points`、`stop_reason` 和 `promotion_policy` 是晋级审计依据。
 
 当前闭环按轮执行，并非跨机器异步集群；不要同时对同一个 loop 目录启动多个 learner。
+
+## 从 9x9 best 初始化 19x19
+
+迁移训练使用 `configs/transfer-19x19.yaml`，当前已启用 `train.backend: mlx`：保留 192 维、8 层网络结构，每手 400 次搜索，训练 batch 32、学习率 `1e-4`、replay 窗口 10 万局面。初始化脚本只接受具有纯自博弈来源标记且网络配置完全一致的 checkpoint，完整复制模型参数，并重置优化器和目标阶段的训练步数。
+
+MLX 训练依赖可通过 `.venv/bin/python -m pip install -e '.[mlx,coreml]'` 安装。`train.backend` 可选 `torch` / `mlx`，未指定时保持 `torch`；`transfer-19x19.yaml` 使用 MLX 编译训练和 FP32。`device: auto` 或 `mps` 使用 MLX Metal GPU，`cpu` 仅供参考验证，Metal 不可用会明确报错。
+
+现有 `runs/transfer-19x19` 可直接沿用原 loop 命令，无需重新初始化或转换磁盘权重。续训允许仅切换 `train.backend`，其他配置仍严格检查；加载时转换 AdamW 一阶/二阶矩和步数，保留 replay 抽样随机状态。训练结果仍保存标准 `.pt` 模型和 AdamW 状态，兼容 Core ML、自博弈、评估以及切回 PyTorch。日志中的 `training_backend: mlx`、`device: mlx-gpu` 可确认生效。运行目录的初始化配置快照不代表后来启用的后端，以传入 YAML 和新训练日志为准。
+
+M5 上相同 FP32 batch32 的短测中，MLX compiled 训练步约0.574秒，PyTorch MPS约0.763秒；这不是整轮加速保证。GPU数值和训练轨迹有差异，长期棋力非劣性尚未验证，详见 `.feature_memo/19路训练推理吞吐优化/训练后端迁移评估.md`。
+
+只初始化一次，输出目录必须尚不存在：
+
+```bash
+.venv/bin/python scripts/initialize_transfer.py \
+  --source runs/zero-9x9/best.pt \
+  --config configs/transfer-19x19.yaml \
+  --output runs/transfer-19x19
+```
+
+脚本会对源权重生成一致的临时快照，再写入新目录的 `best.pt`、`learner.pt` 和供固定基线评测使用的 `initial.pt`，三者初始内容相同；`initialization.json` 记录源路径、SHA-256、9 路训练 step 和完整目标配置，`config.yaml` 保存目标配置快照。源 checkpoint 和 9 路 replay 保持原样，不复制 replay。保留 `training_origin=random_init_selfplay` 表示继承的训练链来自随机初始化的纯自博弈；19 路阶段属于权重迁移，不是独立随机初始化。
+
+初始化完成后，使用每轮 64 局自博弈、200 个训练步、最多 100 局晋级评估的命令启动或接续训练：
+
+```bash
+.venv/bin/transformer-go loop \
+  --config configs/transfer-19x19.yaml --output runs/transfer-19x19 \
+  --iterations 100 --games 64 --steps 200 --eval-games 100 \
+  --min-moves 200 --selfplay-workers 2 --eval-workers 2 \
+  --selfplay-policy katago --score-utility 0.05 \
+  --inference-backend coreml --coreml-batch-size 16 \
+  --inference-batch-size 32
+```
+
+Core ML 需要 Apple Silicon 和可选依赖；使用 PyTorch 推理时将 `--inference-backend coreml --coreml-batch-size 16` 替换为 `--inference-backend torch`。初始化过程在 CPU 上验证模型和 checkpoint，不启动自博弈、训练或 Core ML 转换。后续可以让新 `best.pt` 对战固定的 `initial.pt`，观察 19 路适应进展。长期训练参数仍需根据实际吞吐及棋力评测调整。
+
+## 19x19 从零训练
+
+`configs/zero-19x19.yaml` 是随机初始化、自博弈训练的起步配置：192 维、8 层、每手 400 次搜索，训练 batch 32、学习率 `2e-4`、近期 replay 窗口 10 万局面。网络结构沿用 9 路实验的规模，所有参数在新运行目录中随机初始化；训练数据全部由该 19 路模型的自博弈产生。
+
+首次启动使用新的输出目录，例如 `runs/zero-19x19`。`loop` 在目录没有 `best.pt` 时随机创建权重，再初始化 learner；不需要导入 checkpoint 或复制 9 路 replay。同一目录再次执行命令会接续已有训练，因此真正重新从零开始时应另选新目录。
+
+先验证一轮完整流程及硬件吞吐：
+
+```bash
+.venv/bin/transformer-go loop \
+  --config configs/zero-19x19.yaml --output runs/zero-19x19 \
+  --iterations 1 --games 8 --steps 50 --eval-games 10 \
+  --min-moves 200 --selfplay-workers 2 --eval-workers 2 \
+  --selfplay-policy katago --score-utility 0.05 \
+  --inference-backend coreml --coreml-batch-size 16 \
+  --inference-batch-size 32
+```
+
+上例适用于已经安装 Core ML 依赖的 Apple Silicon Mac；使用 PyTorch 推理时将 `--inference-backend coreml --coreml-batch-size 16` 替换为 `--inference-backend torch`。训练设备仍由 YAML 的 `device` 选择，Core ML 仅负责推理。首次 19 路转换和编译需要额外时间。
+
+检查自博弈棋谱、完成一局的耗时、内存占用和 `truncated_game_discarded` 日志后，可在同一目录接续较长的实验：
+
+```bash
+.venv/bin/transformer-go loop \
+  --config configs/zero-19x19.yaml --output runs/zero-19x19 \
+  --iterations 1000 --games 64 --steps 200 --eval-games 100 \
+  --min-moves 180 --selfplay-workers 2 --eval-workers 2 \
+  --selfplay-policy katago --score-utility 0.05 \
+  --inference-backend coreml --coreml-batch-size 16 \
+  --inference-batch-size 32
+```
+
+这些参数是尚未经过长期 19 路棋力验证的起点。随机网络冷启动时，`--min-moves 200` 用于减少过早 pass，按黑白总手数计数；它不保证局面已经收完，也不约束晋级评估。评估从空盘按正常规则进行，早期模型可能很快双 pass，因此需结合棋谱判断进展。第一轮的 10 盘评估只用于验证闭环，后续晋级也不能代替独立棋力测评。不要把 100 轮视为达到特定棋力的预算；根据新局面产量调整每轮训练步数，避免少量数据被反复拟合。
+
+19 路 10 万局面的原始 float32/整型数组约占 3.3 GiB。训练加载器现在逐棋谱无损压缩到内存：19 个二值特征平面按位存储、两个空间常数平面仅保存原精度常数，类别标签紧凑存储；抽取小批量时还原。现有 replay 测量推算 10 万局面约占 0.284 GiB 数据数组，避免原整窗拼接造成的双份峰值；这不含 MPS 激活、优化器或其他进程。非标准特征会保留原数组，不强制量化。磁盘 NPZ、采样权重、随机数序列和训练目标不变。训练还缓存棋盘几何、按对称分组增强、合并指标回传；默认仍使用 float32。窗口和 worker 数仍应结合设备总内存测量，局部注意力仍使用 dense mask。
+
+空目录下可先运行 `.venv/bin/transformer-go benchmark --config configs/zero-19x19.yaml --inference-backend coreml --coreml-batch-size 16`，测量随机权重的 19 路空盘搜索。训练开始后使用 `--checkpoint runs/zero-19x19/best.pt` 测量实际权重；checkpoint 会覆盖命令行配置中的棋盘及搜索设置。`loop` 续跑只允许 `train.backend` 切换，其余 Config 仍严格校验，因此包括 batch、学习率、搜索次数在内的 YAML 参数应在首次长跑前确定；需要改变时应显式处理 checkpoint 配置，不能只修改 YAML 后直接续跑。`--games`、`--steps`、worker 数和 `--min-moves` 等运行时参数可以在续跑时调整。
 
 ## 自博弈探索策略
 
@@ -219,7 +325,7 @@ python3 scripts/plot_loss.py --csv /path/to/training-loss.csv --output /path/to/
   --min-moves 70 --selfplay-workers 2 --eval-workers 2
 ```
 
-`--selfplay-workers` 控制 CPU 搜索进程数，`--eval-workers` 控制并行评测局数；两者默认都是 `1`，旧命令保持串行兼容。并行模式下父进程分别持有 self-play 网络，或 candidate 与 baseline 两个独立网络；子进程提交 CPU 特征和合法 mask，不加载 GPU 模型。请求按模型分别合批，评测局每走一步都会同时推进两棵搜索树；candidate 的访问统计不会混入 baseline。父进程预先生成黑白轮换与随机种子，并按该顺序汇总 match points，晋级结果不受完成顺序影响。gatekeeper 已经确定结果时，当前批次已运行棋局仍会完成并丢弃，不计入 `played`；推理服务会一直等到 worker 退出。
+`--selfplay-workers` 控制 CPU 搜索进程数，`--eval-workers` 控制并行评测局数；两者默认都是 `1`，旧命令保持串行兼容。并行模式下父进程分别持有 self-play 网络，或 candidate 与 baseline 两个独立网络；子进程提交 CPU 特征和合法 mask，不加载 GPU 模型。请求按模型分别合批，评测局每走一步都会同时推进两棵搜索树；candidate 的访问统计不会混入 baseline。父进程预先生成黑白轮换与随机种子，并按该顺序汇总 match points，晋级结果不受完成顺序影响。gatekeeper 已经确定结果时，通过进程共享事件通知未计分的棋局，在下一次网络请求前退出；已提交的网络请求会收完响应，推理服务保持运行直到 worker 退出。丢弃局不计入 `played`，晋级门槛和按种子顺序计分的规则不变。
 
 `--inference-batch-size` 和 `--inference-wait-ms` 是并行模式的运行时参数，不写入 checkpoint 配置。`evaluate_parallel` 会在结果中记录每个模型的 forward 数、位置数、最大/平均 batch 和跨 worker 合批次数。树只在同一局、同一模型与完整合法历史匹配时复用；变更 `min_moves`、score utility 或评估器会使旧树失效。若旧树已有的访问超过新预算，保留访问会原样返回，不会为了凑预算丢弃搜索统计。
 
@@ -325,6 +431,18 @@ GTP 2 标准输入/输出接口：
 ```
 
 支持 `boardsize`、`komi`、`clear_board`、`play`、`genmove`、`undo`、`showboard`、`final_score`、`final_status_list alive/dead` 等命令，支持编号和注释。坐标跳过 I 列，例如 `play b D4`。`komi` 在开局前设置；`final_score` 只能在当前规则阶段正式结束后查询（日式规则会经过两轮 encore）。
+
+OGS 9×9 机器人接入已提供本地启动器和锁定版本的官方桥接依赖：
+
+```bash
+npm ci --ignore-scripts --prefix integrations/ogs
+.venv/bin/python scripts/ogs.py --init
+.venv/bin/python scripts/ogs.py --check  # 离线验证，不需要账号或 API Key
+# 机器人账号获批后，在 integrations/ogs/ogs.local.json 填写 API Key
+.venv/bin/python scripts/ogs.py
+```
+
+本地配置已存在时跳过 `--init`。默认读取 `runs/zero-9x9/best.pt`，只接受 9×9、无让子、单局并发、每步/读秒至少 30 秒的不计分挑战；启动时冻结权重并记录指纹。GTP 增加规则同步、剩余用时处理和分批搜索软时限。账号申请、Core ML 设置和兼容补丁见 [OGS 接入说明](integrations/ogs/README.md)。
 
 本地 GUI 可使用逐行 JSON-RPC 2.0 接口：
 

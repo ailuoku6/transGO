@@ -20,14 +20,15 @@ from transformer_go.search import Evaluator, analyze_position
 
 @pytest.mark.parametrize("size", [2, 3, 9, 13, 19])
 @pytest.mark.parametrize("global_every", [1, 2, 3])
-def test_export_graph_matches_every_pytorch_head(size, global_every):
+@pytest.mark.parametrize("attention", ["explicit", "sdpa_global", "chunked"])
+def test_export_graph_matches_every_pytorch_head(size, global_every, attention):
     torch.manual_seed(17)
     model = PolicyValueNet(ModelConfig(width=16, layers=2, heads=4, window=3,
                                        global_every=global_every)).eval()
     features = torch.randn(2, 21, size, size)
     with torch.inference_mode():
         expected = model(features)
-        actual = coreml.ExportNetwork(model, size, 2).eval()(features)
+        actual = coreml.ExportNetwork(model, size, 2, attention=attention).eval()(features)
     for name, value in zip(coreml.OUTPUT_NAMES, actual):
         torch.testing.assert_close(value, expected[name], rtol=1e-5, atol=2e-6)
 
@@ -38,9 +39,11 @@ def stub_coreml(monkeypatch):
     monkeypatch.setattr(coreml, "require_coreml", lambda: SimpleNamespace(__version__="test"))
     calls = []
 
-    def load(backend, size):
-        if size not in backend.models:
-            network = coreml.ExportNetwork(backend.model, size, backend.batch_size).eval()
+    def load(backend, size, batch_size=None):
+        batch_size = backend.batch_size if batch_size is None else batch_size
+        key = size if batch_size == backend.batch_size else (size, batch_size)
+        if key not in backend.models:
+            network = coreml.ExportNetwork(backend.model, size, batch_size).eval()
 
             def predict(inputs):
                 features = inputs["features"]
@@ -49,8 +52,8 @@ def stub_coreml(monkeypatch):
                     outputs = network(torch.from_numpy(features))
                 return {name: value.numpy() for name, value in zip(coreml.OUTPUT_NAMES, outputs)}
 
-            backend.models[size] = SimpleNamespace(predict=predict)
-        return backend.models[size]
+            backend.models[key] = SimpleNamespace(predict=predict)
+        return backend.models[key]
 
     monkeypatch.setattr(coreml.CoreMLBackend, "_load_model", load)
     return calls
@@ -66,7 +69,8 @@ def test_padding_chunking_masking_and_stats(stub_coreml, count):
     legal[-1] = False
     legal[-1, -1] = True
     expected = Evaluator(model, torch.device("cpu")).evaluate_arrays(features, legal)
-    evaluator = Evaluator(model, torch.device("cpu"), backend="coreml", coreml_batch_size=4)
+    evaluator = Evaluator(model, torch.device("cpu"), backend="coreml", coreml_execution="ane", coreml_batch_size=4,
+                          coreml_batching="fixed")
     actual = evaluator.evaluate_arrays(features, legal)
     for value, reference in zip(actual, expected):
         assert value.dtype == np.float32
@@ -80,7 +84,30 @@ def test_padding_chunking_masking_and_stats(stub_coreml, count):
         assert not stub_coreml[-1][count % 4:].any()
 
 
-def test_snapshot_preserves_training_model_and_changes_cache_identity(stub_coreml):
+def test_predictions_own_output_memory_across_chunks_and_calls(stub_coreml, monkeypatch):
+    backend = coreml.CoreMLBackend(PolicyValueNet(ModelConfig(width=16, layers=1, heads=4)), 4)
+    # Some runtimes reuse their output storage on the next prediction.
+    storage = {name: np.zeros((4, 2), dtype=np.float32) for name in coreml.OUTPUT_NAMES}
+    calls = 0
+
+    def predict(_):
+        nonlocal calls
+        calls += 1
+        for value in storage.values():
+            value.fill(calls)
+        return storage
+
+    monkeypatch.setattr(backend, "_load_model", lambda _: SimpleNamespace(predict=predict))
+    first = backend.predict(np.zeros((5, 21, 3, 3), dtype=np.float32))
+    backend.predict(np.ones((4, 21, 3, 3), dtype=np.float32))
+    for value in first.values():
+        np.testing.assert_array_equal(value[:4], 1)
+        np.testing.assert_array_equal(value[4:], 2)
+        assert not any(np.shares_memory(value, other) for other in storage.values())
+
+
+def test_snapshot_preserves_training_model_and_changes_cache_identity(stub_coreml, monkeypatch):
+    monkeypatch.setattr(coreml.platform, "mac_ver", lambda: ("15.0", ("", "", ""), "arm64"))
     model = PolicyValueNet(ModelConfig(width=16, layers=2, heads=4)).train()
     state = deepcopy(model.state_dict())
     first = coreml.CoreMLBackend(model, batch_size=2)
@@ -93,20 +120,45 @@ def test_snapshot_preserves_training_model_and_changes_cache_identity(stub_corem
         model.policy.bias.add_(1)
     assert coreml.CoreMLBackend(model, batch_size=2).fingerprint != first.fingerprint
     assert coreml.CoreMLBackend(model, batch_size=4).fingerprint != second.fingerprint
+    assert coreml.CoreMLBackend(model, batch_size=2, attention="sdpa_global").fingerprint != second.fingerprint
+    assert coreml.CoreMLBackend(model, batch_size=2, attention="chunked").fingerprint != second.fingerprint
     torch.testing.assert_close(first.model.policy.bias, state["policy.bias"], rtol=0, atol=0)
+
+
+def test_attention_validation(stub_coreml):
+    model = PolicyValueNet(ModelConfig(width=16, layers=1, heads=4))
+    with pytest.raises(ValueError, match="attention"):
+        coreml.ExportNetwork(model, 3, attention="unknown")
+    with pytest.raises(ValueError, match="attention"):
+        coreml.CoreMLBackend(model, attention="unknown")
+
+
+def test_native_sdpa_requires_macos15(stub_coreml, monkeypatch):
+    monkeypatch.setattr(coreml.platform, "mac_ver", lambda: ("14.7", ("", "", ""), "arm64"))
+    model = PolicyValueNet(ModelConfig(width=16, layers=1, heads=4))
+    with pytest.raises(RuntimeError, match="macOS 15"):
+        coreml.CoreMLBackend(model, attention="sdpa_global")
+    assert coreml.CoreMLBackend(model, attention="explicit").attention == "explicit"
+
+
+def test_masked_native_sdpa_variants_are_not_exposed(stub_coreml):
+    model = PolicyValueNet(ModelConfig(width=16, layers=1, heads=4))
+    for mode in ("sdpa", "sdpa_bool", "sdpa_expanded", "sdpa_flat"):
+        with pytest.raises(ValueError, match="attention"):
+            coreml.CoreMLBackend(model, attention=mode)
 
 
 def test_dynamic_board_geometry_and_analysis_contract(stub_coreml):
     config = load_config("configs/smoke.yaml")
     evaluator = Evaluator(PolicyValueNet(config.model), torch.device("cpu"),
-                          backend="coreml", coreml_batch_size=4)
+                          backend="coreml", coreml_execution="ane", coreml_batch_size=4)
     evaluator.prepare(3)
     assert evaluator.calls == evaluator.positions == 0
     for size in (3, 5, 3):
         policy, value, score = evaluator([Board(size)])
         assert policy.shape == (1, size * size + 1)
         assert value.shape == score.shape == (1,)
-    assert set(evaluator.coreml.models) == {3, 5}
+    assert set(evaluator.coreml.models) == {3, (3, 1), (5, 1)}
     result = analyze_position(Board(3), evaluator, config.search)
     assert len(result["model"]["ownership"]) == 3
     assert len(result["model"]["policy"]) == 10
@@ -137,12 +189,12 @@ def test_non_finite_predictions_fail_explicitly(stub_coreml, monkeypatch):
 
 def test_runtime_failure_has_context_and_no_torch_fallback(stub_coreml, monkeypatch):
     model = PolicyValueNet(ModelConfig(width=16, layers=1, heads=4))
-    evaluator = Evaluator(model, torch.device("cpu"), backend="coreml", coreml_batch_size=4)
+    evaluator = Evaluator(model, torch.device("cpu"), backend="coreml", coreml_execution="ane", coreml_batch_size=4)
 
     def fail(_):
         raise RuntimeError("compiler unavailable")
 
-    monkeypatch.setattr(evaluator.coreml, "_load_model", lambda _: SimpleNamespace(predict=fail))
+    monkeypatch.setattr(evaluator.coreml, "_load_model", lambda *args: SimpleNamespace(predict=fail))
     with pytest.raises(RuntimeError, match="CPU_AND_NE prediction failed.*3x3.*compiler unavailable"):
         evaluator([Board(3)])
     assert evaluator.calls == evaluator.positions == 0
@@ -151,8 +203,8 @@ def test_runtime_failure_has_context_and_no_torch_fallback(stub_coreml, monkeypa
 def test_compute_plan_reports_static_preferences_and_nested_operations(stub_coreml, monkeypatch):
     backend = coreml.CoreMLBackend(PolicyValueNet(ModelConfig(width=16, layers=1, heads=4)))
     device = type("MLNeuralEngineComputeDevice", (), {})()
-    leaf = SimpleNamespace(blocks=[])
-    parent = SimpleNamespace(blocks=[SimpleNamespace(operations=[leaf])])
+    leaf = SimpleNamespace(operator_name="softmax", blocks=[])
+    parent = SimpleNamespace(operator_name="conv", blocks=[SimpleNamespace(operations=[leaf])])
     plan = SimpleNamespace(
         model_structure=SimpleNamespace(program=SimpleNamespace(functions={
             "main": SimpleNamespace(block=SimpleNamespace(operations=[parent]))})),
@@ -166,6 +218,11 @@ def test_compute_plan_reports_static_preferences_and_nested_operations(stub_core
     report = backend.compute_plan_report(3)
     assert report["preferred_operations"] == {"neural_engine": 1, "unclassified": 1}
     assert report["evidence"] == "static_compute_plan" and not report["runtime_utilization_measured"]
+    assert report["estimated_cost_weights"] is None
+    plan.get_estimated_cost_for_mlprogram_operation = lambda op: SimpleNamespace(weight=.7 if op is parent else .3)
+    report = backend.compute_plan_report(3)
+    assert report["estimated_cost_weights"] == {"conv": .7, "softmax": .3}
+    assert not report["runtime_operator_latency_measured"]
 
 
 def test_unavailable_compute_plan_is_a_diagnostic_not_a_prediction_failure(stub_coreml, monkeypatch):
@@ -213,7 +270,8 @@ def test_all_inference_commands_expose_backend_options(monkeypatch, command, req
                                       "--inference-backend", "coreml", "--coreml-batch-size", "4"])
     cli.main()
     assert cli.evaluator_options(captured[0]) == {
-        "backend": "coreml", "coreml_batch_size": 4, "coreml_cache_dir": "runs/coreml"}
+        "backend": "coreml", "coreml_execution": "dual", "coreml_batch_size": 4, "coreml_cache_dir": "runs/coreml",
+        "coreml_layout": "auto", "coreml_batching": "adaptive"}
 
 
 def test_parallel_selfplay_and_evaluation_use_parent_coreml(stub_coreml, tmp_path):
@@ -224,7 +282,7 @@ def test_parallel_selfplay_and_evaluation_use_parent_coreml(stub_coreml, tmp_pat
     config.device = "cpu"
     checkpoint = tmp_path / "model.pt"
     save_checkpoint(checkpoint, PolicyValueNet(config.model), config)
-    options = {"backend": "coreml", "coreml_batch_size": 4}
+    options = {"backend": "coreml", "coreml_execution": "ane", "coreml_batch_size": 4}
     events = []
     paths = generate_parallel(config, checkpoint, tmp_path / "replay", 2, 2,
                               evaluator_options=options, report=events.append)
@@ -242,7 +300,7 @@ def test_loop_keeps_training_in_pytorch_and_records_backend(stub_coreml, tmp_pat
     config = load_config("configs/smoke.yaml")
     config.device = "cpu"
     run_pipeline(config, torch.device("cpu"), tmp_path, iterations=1, selfplay_games=1,
-                 train_steps=1, eval_games=2, evaluator_options={"backend": "coreml", "coreml_batch_size": 4},
+                 train_steps=1, eval_games=2, evaluator_options={"backend": "coreml", "coreml_execution": "ane", "coreml_batch_size": 4},
                  report=lambda _: None)
     record = json.loads((tmp_path / "iteration-0001.json").read_text())
     assert record["inference_backend"] == "coreml" and record["coreml_batch_size"] == 4
@@ -256,13 +314,17 @@ def test_loop_keeps_training_in_pytorch_and_records_backend(stub_coreml, tmp_pat
     reason="opt-in Apple Silicon runtime test: TRANSFORMER_GO_TEST_COREML=1",
 )
 @pytest.mark.parametrize("size", [3, 9, 19])
-def test_real_coreml_conversion_prediction_and_cache(tmp_path, monkeypatch, size):
+@pytest.mark.parametrize("attention", ["explicit", "sdpa_global", "chunked"])
+def test_real_coreml_conversion_prediction_and_cache(tmp_path, monkeypatch, size, attention):
+    if attention == "sdpa_global" and int(platform.mac_ver()[0].split(".")[0]) < 15:
+        pytest.skip("native Core ML SDPA requires macOS 15+")
     torch.manual_seed(15)
     model = PolicyValueNet(ModelConfig(width=32, layers=2, heads=4, window=3)).eval()
     boards = [Board(size).play(0)] * 5
     reference = Evaluator(model, torch.device("cpu"))(boards)
-    options = {"backend": "coreml", "coreml_batch_size": 4, "coreml_cache_dir": tmp_path}
+    options = {"backend": "coreml", "coreml_execution": "ane", "coreml_batch_size": 4, "coreml_cache_dir": tmp_path}
     evaluator = Evaluator(model, torch.device("cpu"), **options)
+    evaluator.coreml = coreml.CoreMLBackend(model, 4, tmp_path, attention=attention)
     actual = evaluator(boards)
     for value, expected in zip(actual, reference):
         np.testing.assert_allclose(value, expected, rtol=0.03, atol=0.003)
@@ -283,6 +345,85 @@ def test_real_coreml_conversion_prediction_and_cache(tmp_path, monkeypatch, size
 
     import coremltools
     monkeypatch.setattr(coremltools, "convert", unexpected_conversion)
-    again = Evaluator(model, torch.device("cpu"), **options)(boards)
+    evaluator_again = Evaluator(model, torch.device("cpu"), **options)
+    evaluator_again.coreml = coreml.CoreMLBackend(model, 4, tmp_path, attention=attention)
+    again = evaluator_again(boards)
     for first, second in zip(actual, again):
         np.testing.assert_array_equal(first, second)
+
+
+@pytest.mark.parametrize('count,physical', [
+    (1, 1), (3, 8), (8, 8), (9, 16), (16, 16), (17, 32),
+    (33, 64), (64, 64), (65, 65), (80, 80), (128, 128),
+])
+def test_adaptive_batches_preserve_rows_and_avoid_max_batch_padding(stub_coreml, count, physical):
+    torch.manual_seed(932)
+    model = PolicyValueNet(ModelConfig(width=16, layers=2, heads=4)).eval()
+    backend = coreml.CoreMLBackend(model, 64, adaptive=True)
+    features = np.random.default_rng(42).normal(size=(count, 21, 3, 3)).astype(np.float32)
+    outputs = backend.predict(features)
+    with torch.inference_mode():
+        expected = model(torch.from_numpy(features))
+    for key in coreml.OUTPUT_NAMES:
+        np.testing.assert_allclose(outputs[key], expected[key].numpy(), rtol=1e-5, atol=5e-6)
+    assert backend.stats()['physical_positions'] == physical
+    assert backend.stats()['positions'] == count
+    assert sum(len(batch) for batch in stub_coreml) == physical
+    assert backend.stats()['utilization'] == count / physical
+
+
+@pytest.mark.parametrize('size', [3, 9, 19])
+@pytest.mark.parametrize('global_every', [1, 2, 3])
+@pytest.mark.parametrize('split_projections', [False, True])
+def test_channel_first_graph_preserves_every_head(size, global_every, split_projections):
+    from transformer_go.coreml_layout import ChannelFirstNetwork
+    torch.manual_seed(55)
+    model = PolicyValueNet(ModelConfig(width=32, layers=3, heads=4, global_every=global_every)).eval()
+    inputs = torch.randn(2, 21, size, size)
+    with torch.inference_mode():
+        expected = model(inputs)
+        actual = ChannelFirstNetwork(model, size, 2, split_projections=split_projections)(inputs)
+    for name, value in zip(coreml.OUTPUT_NAMES, actual):
+        torch.testing.assert_close(value, expected[name], rtol=1e-5, atol=2e-6)
+
+
+def test_layout_cache_isolation_and_batch_graph_compatibility(stub_coreml):
+    model = PolicyValueNet(ModelConfig(width=16, layers=1, heads=4))
+    original = coreml.CoreMLBackend(model, 16)
+    adaptive = coreml.CoreMLBackend(model, 64, adaptive=True)
+    assert adaptive._fingerprint(16) == original.fingerprint
+    optimized = coreml.CoreMLBackend(model, 16, layout='auto')
+    assert optimized.fingerprint != original.fingerprint
+    split = coreml.CoreMLBackend(model, 64, layout='auto')
+    fused = coreml.CoreMLBackend(model, 64, layout='auto', split_projections=False)
+    assert split.fingerprint != fused.fingerprint
+    for count in (1, 8, 16, 32, 128):
+        assert split._fingerprint(count) == fused._fingerprint(count)
+    with pytest.raises(ValueError, match='layout'):
+        coreml.CoreMLBackend(model, layout='invalid')
+
+
+@pytest.mark.skipif(
+    os.environ.get('TRANSFORMER_GO_TEST_COREML') != '1' or not coreml.coreml_report()['hardware_eligible'],
+    reason='opt-in Apple Silicon Core ML integration',
+)
+@pytest.mark.parametrize('size', [3, 9, 19])
+def test_real_coreml_adaptive_channel_layout_and_cache(tmp_path, monkeypatch, size):
+    torch.manual_seed(91)
+    model = PolicyValueNet(ModelConfig(width=32, layers=2, heads=4)).eval()
+    features = np.stack([Board(size).play(0).features()] * 5)
+    expected = coreml.CoreMLBackend(model, 4, tmp_path).predict(features)
+    backend = coreml.CoreMLBackend(model, 4, tmp_path, adaptive=True, layout='auto')
+    backend.prepare(size)
+    outputs = backend.predict(features)
+    for key in coreml.OUTPUT_NAMES:
+        np.testing.assert_allclose(outputs[key], expected[key], rtol=.03, atol=.003)
+    assert backend.stats()['physical_positions'] == 5
+    import coremltools
+    def no_conversion(*args, **kwargs):
+        raise AssertionError('should reuse every compiled-shape package')
+    monkeypatch.setattr(coremltools, 'convert', no_conversion)
+    again = coreml.CoreMLBackend(model, 4, tmp_path, adaptive=True, layout='auto')
+    again.prepare(size)
+    for key, value in again.predict(features).items():
+        np.testing.assert_array_equal(value, outputs[key])

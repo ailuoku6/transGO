@@ -1,0 +1,11 @@
+{
+  "apikey": "FILL_ME_IN",
+  "server": "https://online-go.com",
+  "checkpoint": "runs/zero-9x9/best.pt",
+  "config": "configs/tiny.yaml",
+  "inference_backend": "torch",
+  "coreml_execution": "ane",
+  "simulations": 200,
+  "max_move_time": 5.0,
+  "allow_ranked": false
+}

@@ -210,7 +210,13 @@ def test_cli_resume_keeps_learner_and_best_uses_accepted_candidate(tmp_path, mon
         policy[:, -1] = 1
         return policy, np.zeros(len(boards), dtype=np.float32), np.zeros(len(boards), dtype=np.float32)
 
-    monkeypatch.setattr(pipeline, "Evaluator", lambda *_: pass_only)
+    class PassEvaluator:
+        def __init__(self, *args, **kwargs): pass
+        def __call__(self, boards): return pass_only(boards)
+        def prepare(self, size): pass
+        def __enter__(self): return self
+        def __exit__(self, *exc): pass
+    monkeypatch.setattr(pipeline, "Evaluator", PassEvaluator)
     calls = fake_games(monkeypatch, ["loss"] * 3 + ["win"] * 2 + ["loss"] * 3)
     args = ["transformer-go", "loop", "--config", str(cfg_path), "--output", str(directory),
             "--iterations", "1", "--games", "1", "--steps", "1", "--eval-games", "4",
@@ -289,9 +295,12 @@ def test_cli_loop_forwards_process_worker_counts(monkeypatch, tmp_path):
 def test_parallel_evaluation_batches_and_preserves_gatekeeper_accounting(monkeypatch, tmp_path):
     config = load_config("configs/smoke.yaml")
     calls = []
+    cancellation_events = []
 
     class ImmediatePool:
         def __init__(self, *args, initializer=None, initargs=(), **kwargs):
+            cancellation_events.append(initargs[2])
+            assert not initargs[2].is_set()
             if initializer is not None:
                 initializer(*initargs)
 
@@ -329,6 +338,8 @@ def test_parallel_evaluation_batches_and_preserves_gatekeeper_accounting(monkeyp
     # The second game was submitted in the already-running batch, but it was
     # not tallied after the first result made the gatekeeper decision.
     assert len(calls) == 2
+    assert len(cancellation_events) == 1
+    assert cancellation_events[0].is_set()
     from pathlib import Path
     from transformer_go.sgf import parse
     files = list(Path(result["sgf_dir"]).glob("*.sgf"))

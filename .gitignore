@@ -8,3 +8,6 @@ build/
 runs/
 data/
 .DS_Store
+node_modules/
+integrations/ogs/ogs.local.json
+integrations/foxwq/foxwq.local.json

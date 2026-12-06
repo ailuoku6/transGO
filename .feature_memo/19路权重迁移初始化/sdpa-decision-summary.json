@@ -1,0 +1,76 @@
+{
+  "default": "explicit",
+  "reason": "Masked native SDPA failed parity; correct global-only native SDPA did not show consistent gains across paired repetitions and repeat runs.",
+  "comparisons": [
+    {
+      "report": "sdpa-hybrid-b16.json",
+      "batch_size": 16,
+      "mode": "sdpa_global",
+      "explicit_median_ms": 61.08470866456628,
+      "variant_median_ms": 59.38933417201042,
+      "median_throughput_ratio": 1.028546783967059,
+      "paired_median_ratio": 1.0039406987244845,
+      "descriptive_paired_bootstrap95": [
+        0.9587620842864859,
+        1.0485595410525892
+      ],
+      "note": "Descriptive resampling; adjacent timings may be correlated, not a formal independent-trials CI."
+    },
+    {
+      "report": "sdpa-hybrid-b32-b64.json",
+      "batch_size": 32,
+      "mode": "sdpa_global",
+      "explicit_median_ms": 116.74954183399677,
+      "variant_median_ms": 116.20004195719957,
+      "median_throughput_ratio": 1.0047289128948818,
+      "paired_median_ratio": 1.0201701298078263,
+      "descriptive_paired_bootstrap95": [
+        0.9922060877457037,
+        1.078950394975088
+      ],
+      "note": "Descriptive resampling; adjacent timings may be correlated, not a formal independent-trials CI."
+    },
+    {
+      "report": "sdpa-hybrid-b32-b64.json",
+      "batch_size": 64,
+      "mode": "sdpa_global",
+      "explicit_median_ms": 209.57512501627207,
+      "variant_median_ms": 204.58883279934525,
+      "median_throughput_ratio": 1.02437225995525,
+      "paired_median_ratio": 1.0050602177745178,
+      "descriptive_paired_bootstrap95": [
+        0.9904558990522996,
+        1.0764096804331051
+      ],
+      "note": "Descriptive resampling; adjacent timings may be correlated, not a formal independent-trials CI."
+    },
+    {
+      "report": "coreml-memory-attention-b64.json",
+      "batch_size": 64,
+      "mode": "sdpa_global",
+      "explicit_median_ms": 216.9057922437787,
+      "variant_median_ms": 203.12525006011128,
+      "median_throughput_ratio": 1.0678425856932574,
+      "paired_median_ratio": 1.05163825223929,
+      "descriptive_paired_bootstrap95": [
+        0.9827123174234302,
+        1.0720798838014962
+      ],
+      "note": "Descriptive resampling; adjacent timings may be correlated, not a formal independent-trials CI."
+    },
+    {
+      "report": "coreml-memory-attention-b64.json",
+      "batch_size": 64,
+      "mode": "chunked",
+      "explicit_median_ms": 216.9057922437787,
+      "variant_median_ms": 205.41858300566673,
+      "median_throughput_ratio": 1.0559209837300605,
+      "paired_median_ratio": 1.0153241373193633,
+      "descriptive_paired_bootstrap95": [
+        0.9692613662627542,
+        1.1256524084080561
+      ],
+      "note": "Descriptive resampling; adjacent timings may be correlated, not a formal independent-trials CI."
+    }
+  ]
+}

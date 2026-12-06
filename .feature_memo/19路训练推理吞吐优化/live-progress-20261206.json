@@ -1,0 +1,230 @@
+[
+  {
+    "event": "inference_progress",
+    "phase": "selfplay",
+    "elapsed_seconds": 12597.348731833044,
+    "models": {
+      "selfplay": {
+        "requests": 350528,
+        "calls": 45408,
+        "positions": 5452911,
+        "max_batch_size": 128,
+        "cross_client_batches": 45290,
+        "forward_seconds": 12275.782347142696,
+        "mean_batch_size": 120.08701109936575,
+        "positions_per_forward_second": 444.20069090498464,
+        "coreml": {
+          "input_bytes": 165354073164,
+          "returned_bytes": 7983061704,
+          "dispatches": 45408,
+          "parallel_dispatches": 45087,
+          "wall_seconds": 12241.523175813723,
+          "calls": 124477,
+          "positions": 5452911,
+          "physical_positions": 5674869,
+          "batch_sizes": [
+            1,
+            8,
+            16,
+            32,
+            64
+          ],
+          "layout": "auto",
+          "utilization": 0.9608875552898225,
+          "execution": "dual",
+          "last_split": {
+            "ane": 64,
+            "gpu": 58
+          },
+          "devices": {
+            "ane": {
+              "calls": 45142,
+              "positions": 1757108,
+              "physical_positions": 1914850,
+              "forward_seconds": 7350.213224402163
+            },
+            "gpu": {
+              "calls": 79335,
+              "positions": 3695803,
+              "physical_positions": 3760019,
+              "forward_seconds": 11309.554773326032
+            }
+          },
+          "input_transport": "pipe",
+          "runtime_utilization_measured": false
+        }
+      }
+    }
+  },
+  {
+    "event": "inference_progress",
+    "phase": "selfplay",
+    "elapsed_seconds": 12627.552541958168,
+    "models": {
+      "selfplay": {
+        "requests": 351367,
+        "calls": 45515,
+        "positions": 5465924,
+        "max_batch_size": 128,
+        "cross_client_batches": 45397,
+        "forward_seconds": 12305.345991360955,
+        "mean_batch_size": 120.09060749203559,
+        "positions_per_forward_second": 444.19100477446034,
+        "coreml": {
+          "input_bytes": 165748679376,
+          "returned_bytes": 8002112736,
+          "dispatches": 45515,
+          "parallel_dispatches": 45193,
+          "wall_seconds": 12271.022565187886,
+          "calls": 124690,
+          "positions": 5465924,
+          "physical_positions": 5688389,
+          "batch_sizes": [
+            1,
+            8,
+            16,
+            32,
+            64
+          ],
+          "layout": "auto",
+          "utilization": 0.9608913877022124,
+          "execution": "dual",
+          "last_split": {
+            "ane": 56,
+            "gpu": 62
+          },
+          "devices": {
+            "ane": {
+              "calls": 45248,
+              "positions": 1763492,
+              "physical_positions": 1921586,
+              "forward_seconds": 7375.216320110951
+            },
+            "gpu": {
+              "calls": 79442,
+              "positions": 3702432,
+              "physical_positions": 3766803,
+              "forward_seconds": 11338.027394035365
+            }
+          },
+          "input_transport": "pipe",
+          "runtime_utilization_measured": false
+        }
+      }
+    }
+  },
+  {
+    "event": "inference_progress",
+    "phase": "selfplay",
+    "elapsed_seconds": 12657.684452583082,
+    "models": {
+      "selfplay": {
+        "requests": 352219,
+        "calls": 45624,
+        "positions": 5479208,
+        "max_batch_size": 128,
+        "cross_client_batches": 45506,
+        "forward_seconds": 12334.88613644801,
+        "mean_batch_size": 120.09486235314746,
+        "positions_per_forward_second": 444.20418148892685,
+        "coreml": {
+          "input_bytes": 166151503392,
+          "returned_bytes": 8021560512,
+          "dispatches": 45624,
+          "parallel_dispatches": 45301,
+          "wall_seconds": 12300.49825327145,
+          "calls": 124908,
+          "positions": 5479208,
+          "physical_positions": 5702189,
+          "batch_sizes": [
+            1,
+            8,
+            16,
+            32,
+            64
+          ],
+          "layout": "auto",
+          "utilization": 0.9608955437990568,
+          "execution": "dual",
+          "last_split": {
+            "ane": 64,
+            "gpu": 64
+          },
+          "devices": {
+            "ane": {
+              "calls": 45357,
+              "positions": 1770052,
+              "physical_positions": 1928506,
+              "forward_seconds": 7400.610113027971
+            },
+            "gpu": {
+              "calls": 79551,
+              "positions": 3709156,
+              "physical_positions": 3773683,
+              "forward_seconds": 11366.039133028593
+            }
+          },
+          "input_transport": "pipe",
+          "runtime_utilization_measured": false
+        }
+      }
+    }
+  },
+  {
+    "event": "inference_progress",
+    "phase": "selfplay",
+    "elapsed_seconds": 12687.694278125186,
+    "models": {
+      "selfplay": {
+        "requests": 353073,
+        "calls": 45732,
+        "positions": 5492515,
+        "max_batch_size": 128,
+        "cross_client_batches": 45614,
+        "forward_seconds": 12364.35135649331,
+        "mean_batch_size": 120.10222601242019,
+        "positions_per_forward_second": 444.2218472799651,
+        "coreml": {
+          "input_bytes": 166555024860,
+          "returned_bytes": 8041041960,
+          "dispatches": 45732,
+          "parallel_dispatches": 45409,
+          "wall_seconds": 12329.900957273785,
+          "calls": 125124,
+          "positions": 5492515,
+          "physical_positions": 5715949,
+          "batch_sizes": [
+            1,
+            8,
+            16,
+            32,
+            64
+          ],
+          "layout": "auto",
+          "utilization": 0.9609104279971707,
+          "execution": "dual",
+          "last_split": {
+            "ane": 64,
+            "gpu": 63
+          },
+          "devices": {
+            "ane": {
+              "calls": 45465,
+              "positions": 1776676,
+              "physical_positions": 1935418,
+              "forward_seconds": 7425.6466864873655
+            },
+            "gpu": {
+              "calls": 79659,
+              "positions": 3715839,
+              "physical_positions": 3780531,
+              "forward_seconds": 11394.361517234705
+            }
+          },
+          "input_transport": "pipe",
+          "runtime_utilization_measured": false
+        }
+      }
+    }
+  }
+]

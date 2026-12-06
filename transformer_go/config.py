@@ -35,6 +35,7 @@ class SearchConfig:
 
 @dataclass
 class TrainConfig:
+    backend: str = "torch"
     batch_size: int = 128
     lr: float = 0.0002
     weight_decay: float = 0.0001
@@ -54,6 +55,8 @@ class TrainConfig:
     score_student_t_df: float = 5.0
 
     def __post_init__(self):
+        if self.backend not in ("torch", "mlx"):
+            raise ValueError("training backend must be torch or mlx")
         probabilities = (
             self.value_label_smoothing,
             self.ownership_label_smoothing,
@@ -102,3 +105,11 @@ def from_dict(raw: dict) -> Config:
 
 def load_config(path: str | Path) -> Config:
     return from_dict(yaml.safe_load(Path(path).read_text()) or {})
+
+
+def training_configs_match(saved: Config, requested: Config) -> bool:
+    """Permit backend switches without weakening any learning/rules checks."""
+    left, right = saved.to_dict(), requested.to_dict()
+    left["train"].pop("backend")
+    right["train"].pop("backend")
+    return left == right

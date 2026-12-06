@@ -1,0 +1,58 @@
+{
+  "selfplay_prefix": {
+    "production": {
+      "seconds": [
+        86.51523770811036,
+        85.00914058415219
+      ],
+      "mean_seconds": 85.76218914613128,
+      "moves_per_second": 1.49249921526489,
+      "positions_per_second": 523.8788847080957,
+      "speedup": 1.0,
+      "time_reduction": 0.0,
+      "positions": [
+        44624,
+        45234
+      ]
+    },
+    "gpu_only": {
+      "seconds": [
+        64.73357124999166,
+        61.93832795927301
+      ],
+      "mean_seconds": 63.33594960463233,
+      "moves_per_second": 2.0209691462593655,
+      "positions_per_second": 711.2390400902003,
+      "speedup": 1.3540838920311808,
+      "time_reduction": 0.2614933196642939,
+      "positions": [
+        45147,
+        44947
+      ]
+    },
+    "gpu_async16_16": {
+      "seconds": [
+        60.423542542383075,
+        59.36940491711721
+      ],
+      "mean_seconds": 59.89647372975014,
+      "moves_per_second": 2.137020629587136,
+      "positions_per_second": 751.82222250979,
+      "speedup": 1.4318403706549727,
+      "time_reduction": 0.3015981246969829,
+      "positions": [
+        45127,
+        44936
+      ]
+    }
+  },
+  "production_defaults_changed": false,
+  "checkpoint_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "current_checkpoint_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48",
+  "numeric_gate_passed": false,
+  "limitations": [
+    "16-move prefixes, not full games or training iterations",
+    "FP16 output changes; expanded relative numerical gate exceeded",
+    "Metal SIMD prototype, not TensorOps matrix tiled implementation"
+  ]
+}

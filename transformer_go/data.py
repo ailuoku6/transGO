@@ -180,16 +180,14 @@ def _same_training_arrays(first: Path, second: Path) -> bool:
     return True
 
 
-def load_replay(directory: str | Path, size: int, max_positions: int, *,
-                return_sampling_weights=False):
-    """Load a recent replay window and optional per-position freshness weights.
+def _replay_chunks(directory: str | Path, size: int, max_positions: int):
+    """Yield a validated recent window, one shard at a time.
 
     Shards are read newest first, skipping identical training arrays even when
-    their game IDs differ. The returned weights are constant within a
-    shard and linearly decrease from ``NEWEST_REPLAY_WEIGHT`` for the newest
-    selected shard to ``OLDEST_REPLAY_WEIGHT`` for the oldest selected shard.
+    their game IDs differ. Selection, legacy relabeling and duplicate handling
+    are shared by the materialized public loader and compact training window.
     """
-    chunks, count, seen, seen_contents = [], 0, set(), {}
+    count, seen, seen_contents = 0, set(), {}
     files = sorted(Path(directory).glob("*.npz"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
     for path in files:
         signature = _training_signature(path)
@@ -215,22 +213,119 @@ def load_replay(directory: str | Path, size: int, max_positions: int, *,
         seen.add(meta["game_id"])
         seen_contents.setdefault(signature, []).append(path)
         remaining = max_positions-count
-        chunks.append({k: v[-remaining:] for k, v in data.items()})
-        count += len(chunks[-1]["value"])
+        chunk = {k: v[-remaining:] for k, v in data.items()}
+        count += len(chunk["value"])
+        yield chunk
         if count >= max_positions:
             break
-    if not chunks:
+    if not count:
         raise ValueError(f"no replay positions for {size}x{size} in {directory}")
-    replay = {k: np.concatenate([c[k] for c in chunks]) for k in FIELDS}
-    if not return_sampling_weights:
-        return replay
+
+
+def _sampling_weights(chunks):
     shard_count = len(chunks)
     weights = []
     for rank, chunk in enumerate(chunks):
         progress = rank / max(shard_count - 1, 1)
         weight = NEWEST_REPLAY_WEIGHT + progress * (OLDEST_REPLAY_WEIGHT - NEWEST_REPLAY_WEIGHT)
         weights.append(np.full(len(chunk["value"]), weight, dtype=np.float64))
-    return replay, np.concatenate(weights)
+    return np.concatenate(weights)
+
+
+def load_replay(directory: str | Path, size: int, max_positions: int, *,
+                return_sampling_weights=False):
+    """Materialize the validated recent window for array-oriented callers."""
+    chunks = list(_replay_chunks(directory, size, max_positions))
+    replay = {k: np.concatenate([c[k] for c in chunks]) for k in FIELDS}
+    if not return_sampling_weights:
+        return replay
+    return replay, _sampling_weights(chunks)
+
+
+class _ReplayChunk:
+    """Lossless in-memory encoding, without changing NPZ or feature schema.
+
+    Native features have 19 binary planes and two spatially constant planes.
+    Noncanonical arrays fall back to their original representation.
+    """
+    def __init__(self, data):
+        self.shapes = {key: value.shape[1:] for key, value in data.items()}
+        self.dtypes = {key: value.dtype for key, value in data.items()}
+        self.arrays = dict(data)
+        self.packed_features = self.global_features = None
+        features = data["features"]
+        binary = features[:, :19]
+        constants = features[:, 19:, :1, :1]
+        if (np.logical_or(binary == 0, binary == 1).all()
+                and np.array_equal(features[:, 19:], np.broadcast_to(constants, features[:, 19:].shape))):
+            self.packed_features = np.packbits(binary.reshape(len(features), -1).astype(np.uint8), axis=1)
+            self.global_features = constants[:, :, 0, 0].copy()
+            del self.arrays["features"]
+        for key in ("ownership", "value"):
+            values = self.arrays[key]
+            # Preserve unusual caller-provided data rather than quantizing it.
+            if np.logical_or.reduce((values == 0, values == 1, values == 2)).all():
+                self.arrays[key] = values.astype(np.uint8)
+        self.nbytes = sum(value.nbytes for value in self.arrays.values())
+        if self.packed_features is not None:
+            self.nbytes += self.packed_features.nbytes + self.global_features.nbytes
+
+    def __getitem__(self, key):
+        return self.arrays[key]
+
+    def take(self, key, indices):
+        if key != "features" or self.packed_features is None:
+            return self.arrays[key][indices]
+        _, n, m = self.shapes["features"]
+        result = np.empty((len(indices), 21, n, m), dtype=self.dtypes["features"])
+        result[:, :19] = np.unpackbits(self.packed_features[indices], axis=1, count=19*n*m).reshape(-1, 19, n, m)
+        result[:, 19:] = self.global_features[indices, :, None, None]
+        return result
+
+
+class ReplayWindow:
+    """Keep validated shards in place; only materialize the sampled minibatch.
+
+    Shards are compressed as they are read, avoiding both the full float32
+    window and concatenation peak. Sampling preserves historical probabilities.
+    """
+    def __init__(self, chunks):
+        chunks = self.chunks = [_ReplayChunk(chunk) for chunk in chunks]
+        self.ends = np.cumsum([len(chunk["value"]) for chunk in chunks])
+        weights = _sampling_weights(chunks)
+        probability = weights / weights.sum()
+        self.cdf = probability.cumsum()
+        self.cdf /= self.cdf[-1]
+        self.dtypes = {key: np.result_type(*(chunk.dtypes[key] for chunk in chunks)) for key in FIELDS}
+        self.nbytes = sum(chunk.nbytes for chunk in chunks)
+
+    def __len__(self):
+        return int(self.ends[-1])
+
+    def sample(self, rng, count):
+        # Generator.choice(p=...) builds this same CDF on every call. Cache it
+        # once, retaining its random draws and right-sided search semantics.
+        indices = self.cdf.searchsorted(rng.random(count), side="right")
+        return self.take(indices)
+
+    def take(self, indices):
+        indices = np.asarray(indices, dtype=np.int64)
+        if indices.ndim != 1 or np.any(indices < 0) or np.any(indices >= len(self)):
+            raise IndexError("replay indices must be a one-dimensional in-range array")
+        first = self.chunks[0]
+        result = {key: np.empty((len(indices), *first.shapes[key]), dtype=self.dtypes[key]) for key in FIELDS}
+        shard_ids = self.ends.searchsorted(indices, side="right")
+        for shard_id in np.unique(shard_ids):
+            rows = np.flatnonzero(shard_ids == shard_id)
+            offset = self.ends[shard_id - 1] if shard_id else 0
+            local = indices[rows] - offset
+            for key in FIELDS:
+                result[key][rows] = self.chunks[shard_id].take(key, local)
+        return result
+
+
+def load_replay_window(directory: str | Path, size: int, max_positions: int):
+    return ReplayWindow(_replay_chunks(directory, size, max_positions))
 
 
 def transform_spatial(x, symmetry: int):
@@ -238,13 +333,18 @@ def transform_spatial(x, symmetry: int):
     return np.flip(result, axis=-1) if symmetry >= 4 else result
 
 
-def augment(batch: dict, rng):
-    batch = {k: v.copy() for k, v in batch.items()}
+def augment(batch: dict, rng, *, copy=True):
+    if copy:
+        batch = {k: v.copy() for k, v in batch.items()}
     n = batch["features"].shape[-1]
-    for i in range(len(batch["value"])):
-        symmetry = int(rng.integers(8))
-        batch["features"][i] = transform_spatial(batch["features"][i], symmetry)
-        batch["ownership"][i] = transform_spatial(batch["ownership"][i], symmetry)
+    symmetries = rng.integers(8, size=len(batch["value"]))
+    for symmetry in range(8):
+        rows = np.flatnonzero(symmetries == symmetry)
+        if not len(rows) or symmetry == 0:
+            continue
+        batch["features"][rows] = transform_spatial(batch["features"][rows], symmetry)
+        batch["ownership"][rows] = transform_spatial(batch["ownership"][rows], symmetry)
         for key in ("legal", "policy"):
-            batch[key][i, :-1] = transform_spatial(batch[key][i, :-1].reshape(n, n), symmetry).reshape(-1)
+            batch[key][rows, :-1] = transform_spatial(
+                batch[key][rows, :-1].reshape(-1, n, n), symmetry).reshape(len(rows), -1)
     return batch

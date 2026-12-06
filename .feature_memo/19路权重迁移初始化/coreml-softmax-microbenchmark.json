@@ -1,0 +1,21 @@
+{
+  "measurement": "CPU softmax only, 362 float32 actions, 30 repeats; excludes neural prediction",
+  "records": [
+    {
+      "rows": 16,
+      "torch_median_us": 36.31,
+      "numpy_median_us": 25.1
+    },
+    {
+      "rows": 64,
+      "torch_median_us": 53.38,
+      "numpy_median_us": 83.0
+    },
+    {
+      "rows": 128,
+      "torch_median_us": 70.96,
+      "numpy_median_us": 160.23
+    }
+  ],
+  "decision": "Keep torch: tens of microseconds, NumPy slower at larger batches."
+}

@@ -1,0 +1,8 @@
+{
+  "name": "transformer-go-ogs",
+  "private": true,
+  "description": "Pinned official OGS bridge for transformerGo",
+  "dependencies": {
+    "gtp2ogs": "9.0.2"
+  }
+}

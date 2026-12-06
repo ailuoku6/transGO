@@ -1,0 +1,19 @@
+{
+  "output": "/var/folders/rg/ft9nflgn0dz_vx88v7plg4pc0000gn/T/transformer-go-mlx-pkuxm73v",
+  "backend": "mlx",
+  "device": "mlx-gpu",
+  "resume_step": 3,
+  "gpu_resume_bit_exact": true,
+  "optimizer_resume_bit_exact": true,
+  "source_checkpoints_unchanged": true,
+  "coreml_all_heads_finite": true,
+  "coreml_vs_torch_max_abs_errors": {
+    "policy_logits": 0.0352783203125,
+    "value_logits": 0.008786201477050781,
+    "score_mean": 0.0002459585666656494,
+    "score_logvar": 0.0010340213775634766,
+    "ownership_logits": 0.004916667938232422,
+    "moves_left": 0.00022649765014648438
+  },
+  "first_phase_mean_seconds": 0.7809237078763545
+}

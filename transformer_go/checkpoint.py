@@ -1,4 +1,5 @@
 import hashlib
+from importlib.metadata import version
 import json
 import platform
 from pathlib import Path
@@ -26,6 +27,8 @@ def save_checkpoint(path, model, config, step=0, optimizer=None, rng=None):
                "torch_rng": torch.get_rng_state(),
                "optimizer": optimizer.state_dict() if optimizer else None,
                "numpy_rng": json.dumps(rng.bit_generator.state) if rng else None}
+    if config.train.backend == "mlx" and optimizer is not None:
+        payload["software"]["mlx"] = version("mlx")
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, temporary)
     temporary.replace(path)

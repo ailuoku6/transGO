@@ -1,0 +1,7 @@
+[
+  {"name": "production"},
+  {"name": "gpu_only", "ane": "channel", "gpu": "linear"},
+  {"name": "gpu_async32_32", "ane": "channel", "gpu": "linear", "async": true, "device_batch_sizes": {"ane": 32, "gpu": 32}},
+  {"name": "gpu_async16_32", "ane": "channel", "gpu": "linear", "async": true, "device_batch_sizes": {"ane": 16, "gpu": 32}},
+  {"name": "gpu_async16_16", "ane": "channel", "gpu": "linear", "async": true, "device_batch_sizes": {"ane": 16, "gpu": 16}}
+]

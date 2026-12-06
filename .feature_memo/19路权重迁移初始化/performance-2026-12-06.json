@@ -1,0 +1,215 @@
+{
+  "measurement": "19x19 search, 400 simulations, 16 leaf batch, no tree reuse, live training concurrently using ANE; timings include contention, not isolated backend ranking",
+  "warmup": "16-row inference plus one search per position/backend, then three repetitions",
+  "records": [
+    {
+      "backend": "coreml",
+      "position": "empty",
+      "seconds": 1.3903299593366683,
+      "inference_seconds": 1.3702779626473784,
+      "feature_seconds": 0.008843457791954279,
+      "other_seconds": 0.01120853889733553,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "coreml",
+      "position": "empty",
+      "seconds": 1.4966507498174906,
+      "inference_seconds": 1.4747196231037378,
+      "feature_seconds": 0.010134123731404543,
+      "other_seconds": 0.011797002982348204,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "coreml",
+      "position": "empty",
+      "seconds": 1.7229894171468914,
+      "inference_seconds": 1.6988830431364477,
+      "feature_seconds": 0.011279621627181768,
+      "other_seconds": 0.012826752383261919,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "coreml",
+      "position": "move_200",
+      "seconds": 1.2763215410523117,
+      "inference_seconds": 1.2558712093159556,
+      "feature_seconds": 0.008010581601411104,
+      "other_seconds": 0.012439750134944916,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "coreml",
+      "position": "move_200",
+      "seconds": 1.239836874883622,
+      "inference_seconds": 1.2202335833571851,
+      "feature_seconds": 0.007995288353413343,
+      "other_seconds": 0.011608003173023462,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "coreml",
+      "position": "move_200",
+      "seconds": 1.4293910418637097,
+      "inference_seconds": 1.4041993324644864,
+      "feature_seconds": 0.010457910597324371,
+      "other_seconds": 0.014733798801898956,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "empty",
+      "seconds": 2.7069480414502323,
+      "inference_seconds": 2.672637919895351,
+      "feature_seconds": 0.01568041369318962,
+      "other_seconds": 0.018629707861691713,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "empty",
+      "seconds": 2.7674004579894245,
+      "inference_seconds": 2.735076917335391,
+      "feature_seconds": 0.015509000513702631,
+      "other_seconds": 0.01681454014033079,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "empty",
+      "seconds": 2.66795254079625,
+      "inference_seconds": 2.6357244979590178,
+      "feature_seconds": 0.015988335944712162,
+      "other_seconds": 0.01623970689252019,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "move_200",
+      "seconds": 2.9190431660972536,
+      "inference_seconds": 2.864302459638566,
+      "feature_seconds": 0.028464708477258682,
+      "other_seconds": 0.0262759979814291,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "move_200",
+      "seconds": 2.676074458286166,
+      "inference_seconds": 2.637073122896254,
+      "feature_seconds": 0.015975252259522676,
+      "other_seconds": 0.023026083130389452,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    },
+    {
+      "backend": "torch",
+      "position": "move_200",
+      "seconds": 2.6524493326433003,
+      "inference_seconds": 2.612417042721063,
+      "feature_seconds": 0.015014286618679762,
+      "other_seconds": 0.025018003303557634,
+      "calls": 26,
+      "positions": 401,
+      "mean_batch": 15.423076923076923,
+      "simulations": 400
+    }
+  ],
+  "summary": [
+    {
+      "backend": "coreml",
+      "position": "empty",
+      "median_seconds": 1.4966507498174906,
+      "inference_percent": 98.56637905229735
+    },
+    {
+      "backend": "coreml",
+      "position": "move_200",
+      "median_seconds": 1.2763215410523117,
+      "inference_percent": 98.34635623352692
+    },
+    {
+      "backend": "torch",
+      "position": "empty",
+      "median_seconds": 2.7069480414502323,
+      "inference_percent": 98.7858259654413
+    },
+    {
+      "backend": "torch",
+      "position": "move_200",
+      "median_seconds": 2.676074458286166,
+      "inference_percent": 98.37801460154422
+    }
+  ],
+  "live_process": {
+    "pid": 66120,
+    "workers": 2,
+    "coreml_batch_size": 16,
+    "inference_batch_size": 32,
+    "min_moves": 180,
+    "simulations": 400,
+    "games_per_iteration": 64,
+    "phase": "selfplay"
+  },
+  "sample_evidence": {
+    "parent_inference_thread_samples": 936,
+    "samples_in_CoreML_predict": 917,
+    "samples_in_ANE_execution": 915,
+    "worker_main_thread_samples": 1675,
+    "samples_waiting_for_response_poll": 1662
+  },
+  "observed_games": {
+    "19x19_moves": [
+      424,
+      429,
+      403
+    ],
+    "recent_9x9_moves": [
+      119,
+      94,
+      99,
+      101,
+      71,
+      107,
+      115,
+      84,
+      99,
+      105
+    ],
+    "first_two_completed_local": "2026-12-06 10:26:38",
+    "worker_launch_local": "2026-12-06 10:12:33",
+    "third_completed_local": "2026-12-06 10:39:53"
+  }
+}

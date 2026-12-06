@@ -1,12 +1,12 @@
 import argparse
 import json
-from .config import load_config
+from .config import load_config, training_configs_match
 from .runtime import device_report, seed_all, select_device, select_inference_device
 from .model import PolicyValueNet
 from .search import Evaluator
 from .selfplay import generate
 from .checkpoint import load_checkpoint, model_version
-from .train import train
+from .train import train, training_model_device, validate_training_backend
 from ._native import Board
 from .gating import DEFAULT_GATING_GAMES, DEFAULT_REQUIRED_WIN_PROP
 from .inference import validate_batching
@@ -21,10 +21,16 @@ def cmd_doctor(_):
 
 
 def evaluator_options(args):
+    cache_size = getattr(args, "inference_cache_size", 0)
+    if cache_size < 0:
+        raise ValueError("inference_cache_size must be nonnegative")
+    options = {"inference_cache_size": cache_size} if cache_size else {}
     if args.inference_backend == "torch":
-        return {}
-    return {"backend": args.inference_backend, "coreml_batch_size": args.coreml_batch_size,
-            "coreml_cache_dir": args.coreml_cache_dir}
+        return options
+    return {**options, "backend": args.inference_backend, "coreml_batch_size": args.coreml_batch_size,
+            "coreml_cache_dir": args.coreml_cache_dir,
+            "coreml_layout": args.coreml_layout, "coreml_batching": args.coreml_batching,
+            "coreml_execution": args.coreml_execution}
 
 
 def cmd_selfplay(args):
@@ -55,34 +61,60 @@ def cmd_selfplay(args):
              min_moves=args.min_moves, score_utility=args.score_utility, selfplay_policy=args.selfplay_policy)
     print(json.dumps({"event": "selfplay_complete", "evaluator_calls": evaluator.calls,
                       "positions": evaluator.positions,
-                      "device": "coreml-cpu-and-ne" if evaluator.backend == "coreml" else str(device),
+                      "device": ("coreml-gpu-and-ne" if args.coreml_execution == "dual" else "coreml-cpu-and-ne") if evaluator.backend == "coreml" else str(device),
                       "inference_backend": evaluator.backend}))
 
 
 def cmd_train(args):
     config = load_config(args.config)
     seed_all(config.seed)
-    device = select_device(config.device)
+    validate_training_backend(config)
+    device = training_model_device(config)
     model = PolicyValueNet(config.model).to(device)
     resume = None
     if args.resume:
         model, loaded, resume = load_checkpoint(args.resume, device, selfplay_only=True)
-        if loaded.to_dict() != config.to_dict():
+        if not training_configs_match(loaded, config):
             raise ValueError("resume checkpoint configuration differs from requested config")
-    train(config, model, device, args.data, args.output, args.steps, resume, report,
+    metrics = train(config, model, device, args.data, args.output, args.steps, resume, report,
           metrics_dir=args.metrics_dir)
-    print(json.dumps({"event": "training_complete", "checkpoint": args.output, "device": str(device)}))
+    print(json.dumps({"event": "training_complete", "checkpoint": args.output, "device": metrics["device"],
+                      "training_backend": config.train.backend}))
 
 
 def cmd_gtp(args):
-    config = load_config(args.config)
-    seed_all(config.seed)
-    device = select_inference_device(config.device, args.inference_backend)
-    model = PolicyValueNet(config.model).to(device)
-    if args.checkpoint:
-        model, config, _ = load_checkpoint(args.checkpoint, device)
+    import contextlib
+    import sys
     from .gtp import GTP
-    GTP(config, Evaluator(model, device, **evaluator_options(args))).run()
+    # Import/conversion/warmup diagnostics must never corrupt the GTP stream.
+    with contextlib.redirect_stdout(sys.stderr):
+        config = load_config(args.config)
+        seed_all(config.seed)
+        device = select_inference_device(config.device, args.inference_backend)
+        if args.checkpoint:
+            model, config, _ = load_checkpoint(args.checkpoint, device)
+        else:
+            model = PolicyValueNet(config.model).to(device)
+        if args.board_size is not None and config.board_size != args.board_size:
+            raise ValueError("GTP board size differs from checkpoint/config")
+        if args.simulations is not None:
+            if args.simulations < 1: raise ValueError("simulations must be positive")
+            config.search.simulations = args.simulations
+        evaluator = Evaluator(model, device, **evaluator_options(args))
+        try:
+            engine = GTP(config, evaluator, board_size=args.board_size,
+                         max_move_time=args.max_move_time, score_utility=args.score_utility)
+            if args.warmup:
+                evaluator.prepare(config.board_size)
+                evaluator([engine.board])
+                evaluator([engine.board] * config.search.batch_size)
+        except BaseException:
+            evaluator.close()
+            raise
+    try:
+        engine.run()
+    finally:
+        evaluator.close()
 
 
 def cmd_eval(args):
@@ -120,7 +152,9 @@ def cmd_loop(args):
     from .pipeline import run_pipeline
     config = load_config(args.config)
     seed_all(config.seed)
-    run_pipeline(config, select_device(config.device), args.output, args.iterations,
+    device = (select_inference_device(config.device, args.inference_backend)
+              if config.train.backend == "mlx" else select_device(config.device))
+    run_pipeline(config, device, args.output, args.iterations,
                  args.games, args.steps, args.eval_games, report=report, min_moves=args.min_moves,
                  score_utility=args.score_utility, promote_threshold=args.required_candidate_win_prop,
                  selfplay_workers=args.selfplay_workers, eval_workers=args.eval_workers,
@@ -162,29 +196,40 @@ def cmd_benchmark(args):
         model, config, _ = load_checkpoint(args.checkpoint, device)
     evaluator = Evaluator(model, device, **evaluator_options(args))
     board = Board(config.board_size, config.komi, config.rules)
+    evaluator.prepare(config.board_size)
     evaluator([board])
     synchronize(device)
     start = time.perf_counter()
     result = search(board, evaluator, config.search, config.seed)
     synchronize(device)
     elapsed = time.perf_counter()-start
-    record = {"device": "coreml-cpu-and-ne" if evaluator.backend == "coreml" else str(device),
+    record = {"device": ("coreml-gpu-and-ne" if args.coreml_execution == "dual" else "coreml-cpu-and-ne") if evaluator.backend == "coreml" else str(device),
                       "inference_backend": evaluator.backend,
-                      "compute_units": "CPU_AND_NE" if evaluator.backend == "coreml" else str(device),
+                      "compute_units": (["CPU_AND_NE", "CPU_AND_GPU"] if args.coreml_execution == "dual" else "CPU_AND_NE") if evaluator.backend == "coreml" else str(device),
                       "coreml_batch_size": args.coreml_batch_size if evaluator.backend == "coreml" else None,
                       "seconds": elapsed, "simulations": result["simulations"],
                       "simulations_per_second": result["simulations"]/elapsed,
                       "evaluator_calls": evaluator.calls-1, "parameters": sum(p.numel() for p in model.parameters())}
+    if evaluator.coreml is not None:
+        record["coreml"] = evaluator.coreml.stats()
     if args.coreml_compute_plan and evaluator.coreml is not None:
         record["coreml_compute_plan"] = evaluator.coreml.compute_plan_report(config.board_size)
     print(json.dumps(record, indent=2))
 
 
 def add_backend_options(parser):
+    parser.add_argument("--inference-cache-size", type=int, default=0,
+                        help="exact-input LRU entries per model; 128 MiB payload cap (default: 0, disabled)")
     parser.add_argument("--inference-backend", choices=("torch", "coreml"), default="torch",
-                        help="network inference backend; coreml allows Apple CPU/Neural Engine (default: torch)")
+                        help="network inference backend; coreml uses independent GPU/Neural Engine processes (default: torch)")
+    parser.add_argument("--coreml-execution", choices=("dual", "ane"), default="dual",
+                        help="dual uses GPU linear export and independent GPU/ANE queues capped at 16; ane uses one device")
     parser.add_argument("--coreml-batch-size", type=int, default=16,
-                        help="fixed Core ML batch size; requests are padded/chunked (default: 16)")
+                        help="maximum Core ML batch size; dual caps each device at 16 (default: 16)")
+    parser.add_argument("--coreml-layout", choices=("auto", "linear", "channel_first"), default="auto",
+                        help="ANE layout: auto uses channel-first for 19x19; dual GPU always uses linear")
+    parser.add_argument("--coreml-batching", choices=("adaptive", "fixed"), default="adaptive",
+                        help="adaptive uses smaller compiled batches for partial requests (default: adaptive)")
     parser.add_argument("--coreml-cache-dir", default="runs/coreml",
                         help="cache converted Core ML packages by weights/shape (default: runs/coreml)")
 
@@ -224,6 +269,14 @@ def main():
             p.add_argument("--steps", type=int, default=100); p.add_argument("--resume")
             p.add_argument("--metrics-dir", help="loss log directory (default: OUTPUT_PARENT/training/OUTPUT_STEM)")
         else: p.add_argument("--checkpoint")
+        if name == "gtp":
+            p.add_argument("--board-size", type=int, choices=range(2, 20),
+                           help="lock board size and reject a mismatched checkpoint")
+            p.add_argument("--simulations", type=int, help="override checkpoint search budget")
+            p.add_argument("--max-move-time", type=float,
+                           help="soft search time cap in seconds, checked between inference batches")
+            p.add_argument("--score-utility", type=float, default=0.0)
+            p.add_argument("--warmup", action="store_true", help="prepare inference before accepting GTP commands")
     p = sub.add_parser("play", help="start the local human-vs-engine web UI")
     add_backend_options(p)
     p.set_defaults(func=cmd_play)

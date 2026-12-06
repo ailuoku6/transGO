@@ -1,0 +1,35 @@
+{
+  "probe": "Core ML native SDPA feasibility",
+  "target": "macOS15",
+  "model": "actual 19x19 initial.pt, width192/layers8/heads6",
+  "batch_size": 1,
+  "pytorch_fp32_parity": [
+    {
+      "input": "empty",
+      "max_absolute_errors": {
+        "policy_logits": 7.62939453125e-06,
+        "value_logits": 5.960464477539063e-08,
+        "score_mean": 7.450580596923828e-09,
+        "score_logvar": 0.0,
+        "ownership_logits": 1.6689300537109375e-06,
+        "moves_left": 1.1920928955078125e-07
+      }
+    },
+    {
+      "input": "random",
+      "max_absolute_errors": {
+        "policy_logits": 7.62939453125e-06,
+        "value_logits": 1.1324882507324219e-06,
+        "score_mean": 2.0489096641540527e-07,
+        "score_logvar": 1.430511474609375e-06,
+        "ownership_logits": 5.602836608886719e-06,
+        "moves_left": 5.960464477539063e-08
+      }
+    }
+  ],
+  "MIL_native_sdpa_count": 8,
+  "MIL_matmul_count": 0,
+  "conversion_seconds": 1.3319055000320077,
+  "hardware_execution_tested": false,
+  "speedup_measured": false
+}

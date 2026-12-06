@@ -1,12 +1,14 @@
 import json
 import math
 from pathlib import Path
+import time
 import numpy as np
 import torch
 from torch.nn import functional as F
-from .data import load_replay, augment
+from .data import load_replay_window, augment
 from .checkpoint import save_checkpoint, require_selfplay_origin
 from .training_metrics import TrainingLog
+from .config import from_dict, training_configs_match
 
 
 def _normalize_policy(target, legal):
@@ -79,50 +81,85 @@ def losses(outputs, batch, config):
     return {"total": total, "policy": policy, "value": value, "score": score, "ownership": ownership, "moves": moves}
 
 
+def validate_training_backend(config):
+    if config.train.backend == "mlx":
+        from .mlx_train import validate_mlx
+        validate_mlx(config)
+    elif config.train.backend != "torch":
+        raise ValueError("training backend must be torch or mlx")
+
+
+def training_model_device(config, device=None):
+    # MLX owns Metal storage; keep the checkpoint/export model on CPU.
+    if config.train.backend == "mlx":
+        return torch.device("cpu")
+    if device is None:
+        from .runtime import select_device
+        return select_device(config.device)
+    return device
+
+
 def train(config, model, device, directory, output, steps=100, resume=None, report=print,
           *, metrics_dir=None, iteration=None):
     if steps < 1 or config.train.batch_size < 1 or config.train.replay_positions < 1:
         raise ValueError("invalid training budget")
     if resume is not None:
         require_selfplay_origin(resume)
-    replay, sampling_weights = load_replay(
-        directory, config.board_size, config.train.replay_positions,
-        return_sampling_weights=True)
-    sampling_probability = sampling_weights / sampling_weights.sum()
+        if not training_configs_match(from_dict(resume["config"]), config):
+            raise ValueError("resume checkpoint configuration differs from requested config")
+    validate_training_backend(config)
+    load_started = time.perf_counter()
+    replay = load_replay_window(directory, config.board_size, config.train.replay_positions)
+    replay_load_seconds = time.perf_counter() - load_started
     rng = np.random.default_rng(config.seed)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.train.lr, weight_decay=config.train.weight_decay)
+    learner = None
     start = 0
     if resume is not None:
-        if resume.get("optimizer") is not None:
-            optimizer.load_state_dict(resume["optimizer"])
         start = resume["step"]
         if resume.get("numpy_rng"):
             rng.bit_generator.state = json.loads(resume["numpy_rng"])
         torch.set_rng_state(resume["torch_rng"])
     model.train()
+    if config.train.backend == "mlx":
+        from .mlx_train import MLXLearner
+        learner = MLXLearner(model, config, resume.get("optimizer") if resume else None)
+        optimizer = learner
+    else:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=config.train.lr, weight_decay=config.train.weight_decay)
+        if resume is not None and resume.get("optimizer") is not None:
+            optimizer.load_state_dict(resume["optimizer"])
     metrics = {}
     if metrics_dir is None:
         metrics_dir = Path(output).parent / "training" / Path(output).stem
     log = TrainingLog(metrics_dir, output, start, steps, iteration)
     try:
         for step in range(start+1, start+steps+1):
-            indices = rng.choice(len(replay["value"]), size=config.train.batch_size,
-                                 replace=True, p=sampling_probability)
-            batch = augment({k: v[indices] for k, v in replay.items()}, rng)
-            batch = {k: torch.from_numpy(np.ascontiguousarray(v)).to(device) for k, v in batch.items()}
-            optimizer.zero_grad(set_to_none=True)
-            outputs = model(batch["features"].float(), batch["legal"])
-            loss = losses(outputs, batch, config.train)
-            if not torch.isfinite(loss["total"]):
-                raise FloatingPointError("nonfinite training loss")
-            loss["total"].backward()
-            grad = torch.nn.utils.clip_grad_norm_(model.parameters(), config.train.grad_clip, error_if_nonfinite=True)
-            optimizer.step()
-            metrics = {k: float(v.detach().cpu()) for k, v in loss.items()}
-            metrics.update(step=step, grad_norm=float(grad.cpu()), positions=len(replay["value"]), device=str(device))
+            step_started = time.perf_counter()
+            batch = augment(replay.sample(rng, config.train.batch_size), rng, copy=False)
+            if learner is not None:
+                metrics = learner.step(batch)
+            else:
+                batch = {k: torch.from_numpy(np.ascontiguousarray(v)).to(device) for k, v in batch.items()}
+                optimizer.zero_grad(set_to_none=True)
+                outputs = model(batch["features"].float(), batch["legal"])
+                loss = losses(outputs, batch, config.train)
+                if not torch.isfinite(loss["total"]):
+                    raise FloatingPointError("nonfinite training loss")
+                loss["total"].backward()
+                grad = torch.nn.utils.clip_grad_norm_(model.parameters(), config.train.grad_clip, error_if_nonfinite=True)
+                optimizer.step()
+                values = torch.stack([v.detach() for v in loss.values()] + [grad.detach()]).cpu().tolist()
+                metrics = dict(zip((*loss, "grad_norm"), values))
+            metrics.update(step=step, positions=len(replay),
+                           device=learner.device_label if learner else str(device),
+                           training_backend=config.train.backend,
+                           step_seconds=time.perf_counter() - step_started,
+                           replay_load_seconds=replay_load_seconds, replay_bytes=replay.nbytes)
             log.record(metrics)
             if step == start+1 or step % 10 == 0 or step == start+steps:
                 report(metrics)
+        if learner is not None:
+            learner.sync_model()
         save_checkpoint(output, model, config, start+steps, optimizer, rng)
         metrics["summary"] = log.finish(metrics, {
             "policy": 1.0, "value": 1.0, "score": config.train.score_weight,
@@ -137,4 +174,6 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
         report(metrics["summary"])
     finally:
         log.close()
+        if learner is not None:
+            learner.close()
     return metrics
