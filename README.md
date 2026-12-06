@@ -4,7 +4,14 @@
 
 Python / PyTorch Transformer 策略价值网络，C++17 围棋规则和批量 PUCT 蒙特卡洛树搜索。macOS 默认通过 **PyTorch MPS（Metal GPU）** 运行网络推理和训练，也可选择 **Core ML（GPU + Apple Neural Engine/NPU 双进程）** 进行网络推理；规则和搜索运行在 CPU。`device: auto` 优先选择 MPS，再选择 CUDA、CPU；`device: mps` 会在 Metal 不可用时明确报错。
 
-这是一版可运行的工程闭环，尚未经过足够数据训练，附带的 smoke checkpoint 仅用于验证流程，没有棋力保证。完整研究方案见 [TECHNICAL_PLAN.md](TECHNICAL_PLAN.md)，实现状态见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+项目已提供经过纯自博弈训练的 [9×9 v1 发布权重](weights/9x9-v1/README.md)（step 863,500，FP32，约 18.42 MiB），可直接用于人机对弈、GTP 和评估。发布目录包含配置、训练来源、内部晋级评测和 SHA-256 校验值；尚未标定人类段位或外部等级分。`smoke` 配置仍仅用于验证流程。完整研究方案见 [TECHNICAL_PLAN.md](TECHNICAL_PLAN.md)，实现状态见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+
+安装后可直接加载仓库中的发布权重：
+
+```bash
+.venv/bin/transformer-go play \
+  --config weights/9x9-v1/config.yaml --checkpoint weights/9x9-v1/model.pt
+```
 
 ## 安装
 

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "artifact_type": "inference_weights",
+  "created_at": "2026-12-06T12:14:46.265399+00:00",
+  "checkpoint": "model.pt",
+  "sha256": "a7dfe6be3652258b4b2d3ce9210d70d99507f2aa2b8bca8ee8327e58c7d07963",
+  "bytes": 19315883,
+  "source": {
+    "filename": "best.pt",
+    "sha256": "5e2a2fc5a27d32b00a59309040b348c5828867017ae27ae271d2ad0c841132e2",
+    "bytes": 58001155,
+    "step": 863500,
+    "training_origin": "random_init_selfplay",
+    "software": {
+      "torch": "2.14.1",
+      "python": "3.12.14",
+      "engine": "0.1.0",
+      "feature_schema": 1
+    }
+  },
+  "board_size": 9,
+  "komi": 7.5,
+  "rules": "chinese-area-psk",
+  "parameters": 4821898,
+  "tensor_count": 114,
+  "dtypes": [
+    "torch.float32"
+  ],
+  "optimizer_included": false,
+  "rng_included": false,
+  "validation": {
+    "all_weights_finite": true,
+    "all_tensors_exactly_equal": true,
+    "config_equal": true,
+    "weights_only_load": true
+  },
+  "export_software": {
+    "torch": "2.14.1",
+    "python": "3.12.16"
+  },
+  "evaluation": "evaluation.json"
+}

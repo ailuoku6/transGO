@@ -1,0 +1,78 @@
+{
+  "iteration": 1726,
+  "promoted": true,
+  "candidate_sha256": "5e2a2fc5a27d32b00a59309040b348c5828867017ae27ae271d2ad0c841132e2",
+  "baseline_sha256": "656a5756b3d17628517d3bb0fdc7e27ae940f144bc657fe833a1906ea23fdfae",
+  "promotion_policy": "katago-gatekeeper-v1",
+  "required_candidate_win_prop": 0.55,
+  "min_moves": 60,
+  "score_utility": 0.05,
+  "evaluation": {
+    "games": 100,
+    "played": 97,
+    "completed": 97,
+    "wins": 56,
+    "losses": 41,
+    "draws": 0,
+    "no_results": 0,
+    "truncated": 0,
+    "forced_scored": 0,
+    "candidate_points": 56.0,
+    "baseline_points": 41.0,
+    "winrate": 0.5773195876288659,
+    "confidence95": [
+      0.4779127957568308,
+      0.6708353399332019
+    ],
+    "elo_difference": 54.16166811458593,
+    "seed": 172650042,
+    "play_settings": {
+      "board_size": 9,
+      "komi": 7.5,
+      "rules": "chinese-area-psk",
+      "max_moves": 1600,
+      "opening": "empty",
+      "temperature_early": 0.5,
+      "temperature_late": 0.2,
+      "temperature_halflife_19x19": 19,
+      "temperature_override": null,
+      "move_selection": "visit-temperature-sampling",
+      "simulations": 200,
+      "root_noise": false,
+      "tree_reuse": true,
+      "search_budget": "retained-plus-new-edge-visits",
+      "workers": 4,
+      "scheduler": "spawn-process-work-queue",
+      "inference": "central-batched",
+      "inference_backend": "coreml",
+      "inference_batch_size": 64,
+      "inference_wait_ms": 2.0
+    },
+    "inference": {
+      "baseline": {
+        "requests": 57648,
+        "calls": 27327,
+        "positions": 841043,
+        "max_batch_size": 64,
+        "cross_client_batches": 19855,
+        "mean_batch_size": 30.776997109086253
+      },
+      "candidate": {
+        "requests": 58241,
+        "calls": 27444,
+        "positions": 849150,
+        "max_batch_size": 64,
+        "cross_client_batches": 20037,
+        "mean_batch_size": 30.94118933100131
+      }
+    },
+    "early_stopped": true,
+    "stop_reason": "candidate_reached_target",
+    "gating": {
+      "protocol": "katago-gatekeeper-v1",
+      "required_candidate_win_prop": 0.55,
+      "target_points": 55.00000000000001,
+      "decision": "accepted"
+    }
+  }
+}
