@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import contextmanager, ExitStack
 from multiprocessing.shared_memory import SharedMemory
 import multiprocessing
+import math
 from multiprocessing.connection import wait
 import threading
 import time
@@ -339,6 +340,18 @@ class DualCoreMLBackend(CoreMLBackend):
     def predict_search(self, features):
         return self.predict(features, output_names=SEARCH_OUTPUT_NAMES)
 
+    def estimate_device_seconds(self, device, board_size, count):
+        """Prepared/online prediction cost, without compiling or dispatching."""
+        with self._stats_lock:
+            costs = self._costs.get(board_size, {}).get(device)
+            if not costs or count < 1:
+                return None
+            full, tail = divmod(count, self.batch_sizes[-1])
+            seconds = full * costs[self.batch_sizes[-1]]
+            if tail:
+                seconds += costs[next(size for size in self.batch_sizes if size >= tail)]
+            return seconds if math.isfinite(seconds) and seconds > 0 else None
+
     def predict_device(self, device, features, *, output_names=OUTPUT_NAMES):
         features = np.asarray(features, np.float32)
         if (features.ndim != 4 or len(features) < 1 or features.shape[1] != self.model.config.channels
@@ -354,6 +367,8 @@ class DualCoreMLBackend(CoreMLBackend):
             self._stats['returned_bytes'] += sum(v.nbytes for v in result.values())
             self._stats['device_rpc_seconds'] += time.perf_counter() - began
             for physical, actual, elapsed in timings:
+                old = self._costs[features.shape[2]][device][physical]
+                self._costs[features.shape[2]][device][physical] = .8 * old + .2 * elapsed
                 for stats in (self._stats, self._device_stats[device]):
                     stats['calls'] += 1
                     stats['positions'] += actual
@@ -433,6 +448,9 @@ class CoreMLDeviceView:
 
     def predict_search(self, features):
         return self.backend.predict_device(self.device, features, output_names=SEARCH_OUTPUT_NAMES)
+
+    def estimate_seconds(self, board_size, count):
+        return self.backend.estimate_device_seconds(self.device, board_size, count)
 
     def close(self):
         pass

@@ -1,5 +1,10 @@
 # 文件
 
+- transformer_go/inference.py、coreml_dual.py：2026-12-09正式预计完成时间设备选择、预热/在线成本接口和有界等待。
+- tests/test_async_production.py、test_coreml_dual.py：设备选择/事件/并发/成本隔离新增11项；全套409 passed/38 skipped。
+
+- benchmarks/search_heads.py、tests/test_search_heads_experiment.py：2026-12-09新增独立三头导出/成本顺序实验及5项CPU验证；生产默认未改，原始结果runs/search-heads-experiment/，解释见三头导出与尾段调度实验.md。
+
 - transformer_go/coreml_layout.py：新通道布局导出。
 - transformer_go/coreml.py：布局选择、独立缓存、自适应批量及物理执行统计。
 - transformer_go/search.py、cli.py：默认选项、预热与CLI。
@@ -68,3 +73,20 @@ benchmarks/dual_device.py；GPU与NPU并行验证.md、dual-device.json、dual-d
 ## 2026-12-06 异步16生产接入完成
 
 - 正式新增tests/test_async_production.py、benchmarks/async_production.py；修改coreml_dual.py、inference.py、search.py、actors.py、pipeline.py、cli.py、README.md和test_coreml_dual.py；修复benchmarks/async_devices.py与公共基类初始化的兼容性，更新dual_production.py的GPU参考。
+
+
+## 2026-12-06 事件调度优化
+
+- transformer_go/inference.py：事件队列/接收线程、尾批资格、单请求免拼接、报告定时和退出回收。
+- tests/test_async_production.py：全客户端等待、窗口、免复制、空闲退出及真实spawn回归。
+- benchmarks/scheduler_throughput.py：冻结旧版源文件对照；合成CPU队列与真实CoreML前缀模式。
+- README.md、事件调度优化.md及scheduler-*.json：行为、实测与当前只完成CPU验证的边界。
+
+
+## 2026-12-06 原生数组优化
+
+- cpp/native.cpp：连续特征填充、复用节点合法着、可选原生数组回调。
+- transformer_go/search.py、inference.py：内置Evaluator/RemoteEvaluator声明数组协议。
+- tests/test_native_arrays.py：逐位输入、完整搜索、树复用、pass、异常与真实Remote队列验证。
+- benchmarks/native_arrays.py：新旧扩展独立进程固定400模拟CPU比较；benchmarks/feature_transport.py：仅实验的无损输入编码微测。
+- 原生数组与剩余瓶颈.md及native-array*/feature-transport-cpu.json：证据、安装和后续候选。

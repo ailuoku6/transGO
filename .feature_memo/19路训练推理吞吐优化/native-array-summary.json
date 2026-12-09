@@ -1,0 +1,15 @@
+{
+  "mean_of_round_medians_seconds": {
+    "baseline": 0.49799922201782465,
+    "feature_fill_only": 0.4702195414962868,
+    "native_arrays": 0.23869697206343213
+  },
+  "native_cpu_speedup": 2.0863240019881135,
+  "native_cpu_time_reduction_pct": 52.068806233016865,
+  "paired_native_speedups": [
+    1.8990830131205774,
+    2.133960385280276,
+    2.2728170512184165
+  ],
+  "initial_sha256": "2b9d01a51c7695fd64fc9d2334430340619c903d699619a8c166b982a202bc48"
+}

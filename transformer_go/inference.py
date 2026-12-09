@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 import math
-from queue import Empty
+from queue import Empty, Queue
 import threading
 import time
 
@@ -25,6 +25,8 @@ def validate_batching(max_batch_size, max_wait_ms):
 
 
 class RemoteEvaluator:
+    native_array_protocol = True
+
     def __init__(self, requests, responses, stopped, client_id, model_key,
                  max_batch_size, timeout=120.0, request_ids=None, cancelled=None):
         self.requests, self.responses, self.stopped = requests, responses, stopped
@@ -104,6 +106,7 @@ class InferenceServer:
             self._device_evaluators = {d: {key: view[d] for key, view in views.items()} for d in ('ane', 'gpu')}
         self.device_batch_sizes = {d: self.max_batch_size for d in self._device_evaluators}
         self.device_calls = {d: 0 for d in self._device_evaluators}
+        self.device_waits = 0
         self._model_device_calls = defaultdict(Counter)
         self.overlap_dispatches = 0
         self.max_wait = max_wait_ms / 1000
@@ -153,6 +156,9 @@ class InferenceServer:
                            if values["forward_seconds"] else 0.0}
             if self._device_evaluators:
                 result[key].update(scheduler='independent-device-queues',
+                    scheduler_wakeup='request-or-completion-event',
+                    device_selection='estimated-completion-time',
+                    server_device_waits=self.device_waits,
                     device_batch_sizes=dict(self.device_batch_sizes),
                     forward_time_semantics='sum of concurrent device RPC intervals; not wall time',
                     device_dispatches={d: self._model_device_calls[key][d] for d in self._device_evaluators},
@@ -247,12 +253,95 @@ class InferenceServer:
         finally:
             self.stopped.set()
 
+    def _estimate_batch_seconds(self, device, batch):
+        key, features = batch[0][2:4]
+        view = self._device_evaluators[device][key]
+        coreml = getattr(view, 'coreml', None)
+        estimate = getattr(coreml, 'estimate_seconds', None)
+        if estimate is None:
+            return None
+        seconds = estimate(features.shape[2], sum(len(request[3]) for request in batch))
+        return seconds if seconds is not None and math.isfinite(seconds) and seconds > 0 else None
+
+    def _choose_device(self, batches, inflight, now, pending_count):
+        """Prefer the earliest completion; never defer a backlog or stale job.
+
+        batches contains compatible, ready batches for free AND busy devices.
+        Unknown-cost evaluators retain insertion order and never cause waiting.
+        """
+        free = [device for device in batches if device not in inflight]
+        if not free:
+            return None, None
+        costs = {device: self._estimate_batch_seconds(device, batch) for device, batch in batches.items()}
+        device = min(free, key=lambda d: costs[d] if costs[d] is not None else math.inf)
+        # More queued work should keep both devices occupied. Wait only when
+        # this one batch accounts for ALL pending requests (including other
+        # models/geometries); otherwise dispatch the oldest ready group now.
+        if costs[device] is not None and len(batches[device]) == pending_count:
+            waits = []
+            for busy in batches:
+                if busy not in inflight or costs[busy] is None:
+                    continue
+                future, running, began = inflight[busy]
+                running_cost = self._estimate_batch_seconds(busy, running)
+                if future.done() or running_cost is None:
+                    continue
+                remaining = running_cost - (now - began)
+                # Once a job has exceeded its estimate, use the free device.
+                # A hung/underestimated device cannot stall the other queue.
+                if remaining > 0 and remaining + costs[busy] < costs[device]:
+                    waits.append(remaining)
+            if waits:
+                return None, min(waits)
+        return device, None
+
     def _serve_async(self):
         pending, inflight = [], {}
+        flush_before = -math.inf
+        # A local inbox wakes on either a worker request or a completed device
+        # call. Blocking on the multiprocessing queue alone delays completion
+        # delivery and refilling an idle device on every polling interval.
+        inbox = Queue()
+
+        def receive_requests():
+            try:
+                while not self.stopped.is_set():
+                    request = self.requests.get()
+                    inbox.put(('request', request))
+                    if request is None:
+                        return
+            except BaseException as error:
+                inbox.put(('error', error))
+
+        def receive_event(event):
+            kind, payload = event
+            if kind == 'request':
+                if payload is None:
+                    self.stopped.set()
+                else:
+                    pending.append((payload, time.monotonic()))
+            elif kind == 'error':
+                raise payload
+            # Completion events are wakeups; futures own results/errors.
+
+        receiver = threading.Thread(target=receive_requests, name='inference-requests', daemon=True)
+        receiver.start()
         started = last_report = time.monotonic()
         executor = ThreadPoolExecutor(max_workers=len(self._device_evaluators), thread_name_prefix="inference-device")
         try:
             while not self.stopped.is_set():
+                try:
+                    while True:
+                        receive_event(inbox.get_nowait())
+                except Empty:
+                    pass
+                if self.stopped.is_set():
+                    break
+                # Preserve eligibility for queued groups even when other
+                # groups complete first and their clients leave the pool.
+                waiting = len(pending) + sum(len(batch) for _, batch, _ in inflight.values())
+                if waiting >= self.workers:
+                    flush_before = time.monotonic()
                 # Deliver each completed device batch immediately.
                 for device, (future, batch, began) in list(inflight.items()):
                     if not future.done():
@@ -276,46 +365,46 @@ class InferenceServer:
                         self.responses[client].put((model, request, tuple(np.asarray(a[offset:offset+n], np.float32) for a in outputs), None))
                         offset += n
                     del inflight[device]
-                try:
-                    request = self.requests.get(timeout=.0005)
-                    if request is None: break
-                    pending.append((request, time.monotonic()))
-                    while len(pending) < self.workers:
-                        request = self.requests.get_nowait()
-                        if request is None:
-                            self.stopped.set()
-                            break
-                        pending.append((request, time.monotonic()))
-                except Empty:
-                    pass
-                for device in self._device_evaluators:
-                    if device in inflight or not pending:
-                        continue
+                dispatch_wait = None
+                while pending:
                     first, arrived = pending[0]
-                    limit = self.device_batch_sizes[device]
                     identity = (first[2], first[3].shape[1:], first[4].shape[1:])
-                    indices, count = [], 0
-                    for i, (request, _) in enumerate(pending):
-                        geometry = (request[2], request[3].shape[1:], request[4].shape[1:])
-                        if geometry == identity and count + len(request[3]) <= limit:
-                            indices.append(i)
-                            count += len(request[3])
-                    if count < limit and time.monotonic() - arrived < self.max_wait:
-                        continue
-                    batch = [pending[i][0] for i in indices]
-                    selected = set(indices)
-                    pending = [r for i, r in enumerate(pending) if i not in selected]
-                    if not batch:
+                    batches, selections = {}, {}
+                    for device, limit in self.device_batch_sizes.items():
+                        indices, count = [], 0
+                        for i, (request, _) in enumerate(pending):
+                            geometry = (request[2], request[3].shape[1:], request[4].shape[1:])
+                            if geometry == identity and count + len(request[3]) <= limit:
+                                indices.append(i)
+                                count += len(request[3])
+                        if indices and (count == limit or arrived <= flush_before
+                                        or time.monotonic() - arrived >= self.max_wait):
+                            selections[device] = indices
+                            batches[device] = [pending[i][0] for i in indices]
+                    # Each worker has only one request in flight. If all are
+                    # waiting here, no extra request can fill this batch until
+                    # one finishes; do not spend the batching window idle.
+                    if not batches:
                         if all(len(first[3]) > cap for cap in self.device_batch_sizes.values()):
                             raise ValueError('request exceeds all device batch limits')
-                        # A larger request can be handled by the other device.
-                        continue
-                    features = np.concatenate([r[3] for r in batch])
-                    legal = np.concatenate([r[4] for r in batch])
+                        if any(d not in inflight and len(first[3]) <= cap
+                               for d, cap in self.device_batch_sizes.items()):
+                            dispatch_wait = max(0, arrived + self.max_wait - time.monotonic())
+                        break
+                    device, dispatch_wait = self._choose_device(batches, inflight, time.perf_counter(), len(pending))
+                    if device is None:
+                        self.device_waits += dispatch_wait is not None
+                        break
+                    batch = batches[device]
+                    selected = set(selections[device])
+                    pending = [r for i, r in enumerate(pending) if i not in selected]
+                    features = batch[0][3] if len(batch) == 1 else np.concatenate([r[3] for r in batch])
+                    legal = batch[0][4] if len(batch) == 1 else np.concatenate([r[4] for r in batch])
                     began = time.perf_counter()
                     future = executor.submit(self._device_evaluators[device][identity[0]].evaluate_arrays, features, legal)
                     self.overlap_dispatches += bool(inflight)
                     inflight[device] = (future, batch, began)
+                    future.add_done_callback(lambda _: inbox.put(('ready', None)))
                     self.device_calls[device] += 1
                     self._model_device_calls[identity[0]][device] += 1
                 now = time.monotonic()
@@ -323,6 +412,16 @@ class InferenceServer:
                     self.report({"event": "inference_progress", "phase": self.phase,
                                  "elapsed_seconds": now - started, "models": self.stats()})
                     last_report = now
+                # Wake for a collection deadline or an estimated device
+                # completion; otherwise wait for requests/completions/stop.
+                timeout = dispatch_wait
+                if self.report is not None:
+                    report_wait = max(0, last_report + 30 - time.monotonic())
+                    timeout = report_wait if timeout is None else min(timeout, report_wait)
+                try:
+                    receive_event(inbox.get(timeout=timeout))
+                except Empty:
+                    pass
         except BaseException as error:
             self.error = f'{type(error).__name__}: {error}'
             self.stopped.set()
@@ -336,4 +435,6 @@ class InferenceServer:
                     close()
         finally:
             self.stopped.set()
+            self.requests.put(None)
+            receiver.join()
             executor.shutdown(wait=True, cancel_futures=True)

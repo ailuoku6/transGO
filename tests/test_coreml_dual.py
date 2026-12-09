@@ -118,6 +118,27 @@ def test_split_uses_padding_and_small_requests_do_not_split():
     assert choose_split(10, [64], {'ane': {64: .2}, 'gpu': {64: .1}}) == 0
 
 
+def test_cost_estimates_use_prepared_buckets_and_update_online(dual_runtime):
+    backend = make_backend()
+    try:
+        assert backend.estimate_device_seconds('gpu', 3, 1) is None
+        assert backend.runtime is None  # estimating never compiles/starts devices
+        backend.prepare(3)
+        backend.prepare(5)
+        assert backend.estimate_device_seconds('gpu', 3, 2) == pytest.approx(.008)
+        assert backend.estimate_device_seconds('ane', 3, 16) == pytest.approx(.032)
+        assert backend.estimate_device_seconds('gpu', 3, 33) == pytest.approx(.033)
+        backend.predict_device('gpu', features(16))
+        assert backend.estimate_device_seconds('gpu', 3, 16) == pytest.approx(.8 * .016 + .2 * .01)
+        assert backend.estimate_device_seconds('gpu', 5, 16) == pytest.approx(.016)
+        assert backend.estimate_device_seconds('ane', 3, 16) == pytest.approx(.032)
+        from transformer_go.coreml_dual import CoreMLDeviceView
+        view = CoreMLDeviceView(backend, 'gpu')
+        assert view.estimate_seconds(3, 16) == backend.estimate_device_seconds('gpu', 3, 16)
+    finally:
+        backend.close()
+
+
 def test_spawned_devices_preserve_order_tails_geometry_and_shared_lifetime(dual_runtime):
     first, second = make_backend(), make_backend()
     first.prepare(3)

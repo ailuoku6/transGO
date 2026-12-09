@@ -1,0 +1,435 @@
+{
+  "backend": "synthetic",
+  "workers": 1,
+  "moves": 2,
+  "rounds": 2,
+  "wait_ms": 2,
+  "records": [
+    {
+      "seconds": 1.5704390830360353,
+      "cpu_seconds": 0.161938,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 510.6852017777994,
+      "inference": {
+        "selfplay": {
+          "requests": 52,
+          "calls": 52,
+          "positions": 802,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 1.4692945866845548,
+          "batch_histogram": {
+            "1": 2,
+            "16": 50
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 545.840165252159,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 52,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "baseline",
+      "phase": "selfplay",
+      "repeat": 0
+    },
+    {
+      "seconds": 1.5321382922120392,
+      "cpu_seconds": 0.091943,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 523.4514430431112,
+      "inference": {
+        "selfplay": {
+          "requests": 52,
+          "calls": 52,
+          "positions": 802,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 1.4626599187031388,
+          "batch_histogram": {
+            "1": 2,
+            "16": 50
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 548.3161121356835,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 52,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "candidate",
+      "phase": "selfplay",
+      "repeat": 0
+    },
+    {
+      "seconds": 1.5128250000998378,
+      "cpu_seconds": 0.12231000000000003,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 530.1340207539356,
+      "inference": {
+        "candidate": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.730418580584228,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 549.0002728014649,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        },
+        "baseline": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7179078706540167,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 558.5674936739272,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "baseline",
+      "phase": "evaluation",
+      "repeat": 0
+    },
+    {
+      "seconds": 1.4929887079633772,
+      "cpu_seconds": 0.07954399999999995,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 537.1775390679464,
+      "inference": {
+        "candidate": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7126543316990137,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 562.6851366271643,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        },
+        "baseline": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7204006263054907,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 556.6347187348963,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "candidate",
+      "phase": "evaluation",
+      "repeat": 0
+    },
+    {
+      "seconds": 1.4949386660009623,
+      "cpu_seconds": 0.08878200000000003,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 536.4768590442518,
+      "inference": {
+        "selfplay": {
+          "requests": 52,
+          "calls": 52,
+          "positions": 802,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 1.427762788720429,
+          "batch_histogram": {
+            "1": 2,
+            "16": 50
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 561.7179592688209,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 52,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "candidate",
+      "phase": "selfplay",
+      "repeat": 1
+    },
+    {
+      "seconds": 1.4828669158741832,
+      "cpu_seconds": 0.11107099999999992,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 540.8442196764523,
+      "inference": {
+        "selfplay": {
+          "requests": 52,
+          "calls": 52,
+          "positions": 802,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 1.424842790234834,
+          "batch_histogram": {
+            "1": 2,
+            "16": 50
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 562.8691147518241,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 52,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "baseline",
+      "phase": "selfplay",
+      "repeat": 1
+    },
+    {
+      "seconds": 1.510198624804616,
+      "cpu_seconds": 0.08330700000000002,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 531.0559729212837,
+      "inference": {
+        "candidate": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7140075406059623,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 561.6187185637847,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        },
+        "baseline": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7337329997681081,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 546.5203284120158,
+          "scheduler": "independent-device-queues",
+          "scheduler_wakeup": "request-or-completion-event",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "candidate",
+      "phase": "evaluation",
+      "repeat": 1
+    },
+    {
+      "seconds": 1.51026525022462,
+      "cpu_seconds": 0.12268499999999993,
+      "moves": 2,
+      "positions": 802,
+      "positions_per_second": 531.0325453629549,
+      "inference": {
+        "candidate": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7189352512359619,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 557.7692835489961,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        },
+        "baseline": {
+          "requests": 26,
+          "calls": 26,
+          "positions": 401,
+          "max_batch_size": 16,
+          "cross_client_batches": 0,
+          "forward_seconds": 0.7282530432567,
+          "batch_histogram": {
+            "1": 1,
+            "16": 25
+          },
+          "mean_batch_size": 15.423076923076923,
+          "positions_per_forward_second": 550.6327830869806,
+          "scheduler": "independent-device-queues",
+          "device_batch_sizes": {
+            "ane": 16,
+            "gpu": 16
+          },
+          "forward_time_semantics": "sum of concurrent device RPC intervals; not wall time",
+          "device_dispatches": {
+            "ane": 26,
+            "gpu": 0
+          },
+          "server_overlap_dispatches": 0,
+          "coreml": {}
+        }
+      },
+      "exact_outputs": true,
+      "variant": "baseline",
+      "phase": "evaluation",
+      "repeat": 1
+    }
+  ],
+  "completed": true,
+  "baseline_sha256": "9a6de0ace7cb95cbc2c6e263614d29b06901dd6b6c5d062712b4b8de99d4f0c9",
+  "candidate_sha256": "1e3d44310a7c5a3d38f1db7a5ebf6f250fed9ae131e209477bccf029c261aea4",
+  "scope": "Queue-only synthetic diagnostic"
+}

@@ -291,21 +291,33 @@ public:
 
     py::array_t<float> features() const {
         py::array_t<float> a({21, size, size});
-        auto f = a.mutable_unchecked<3>();
-        const auto legal_moves = legal_mask();
-        for (int p = 0; p < size * size; ++p) {
-            for (int t = 0; t < 8; ++t) {
-                const int c = t < static_cast<int>(history.size()) ? history[t][p] : 0;
-                f(2 * t, p / size, p % size) = c == to_play;
-                f(2 * t + 1, p / size, p % size) = c == -to_play;
-            }
-            f(16, p / size, p % size) = legal_moves[p];
-            f(17, p / size, p % size) = p == last_move;
-            f(18, p / size, p % size) = to_play == 1;
-            f(19, p / size, p % size) = static_cast<float>(-komi * to_play / (size * size));
-            f(20, p / size, p % size) = static_cast<float>(move_number) / (size * size);
-        }
+        write_features(a.mutable_data(), legal_mask());
         return a;
+    }
+
+    // Fill caller-owned contiguous storage. Search already computed board-move
+    // legality when constructing each node; pass restrictions never enter the
+    // feature planes, so that vector is reusable without changing inputs.
+    void write_features(float* out, const std::vector<int>& legal_moves) const {
+        const int points = size * size;
+        for (int t = 0; t < 8; ++t) {
+            float* own = out + 2 * t * points;
+            float* opponent = own + points;
+            if (t < static_cast<int>(history.size())) {
+                for (int p = 0; p < points; ++p) {
+                    own[p] = history[t][p] == to_play;
+                    opponent[p] = history[t][p] == -to_play;
+                }
+            } else {
+                std::fill(own, opponent + points, 0.0f);
+            }
+        }
+        std::copy_n(legal_moves.begin(), points, out + 16 * points);
+        std::fill_n(out + 17 * points, points, 0.0f);
+        if (last_move >= 0 && last_move < points) out[17 * points + last_move] = 1.0f;
+        std::fill_n(out + 18 * points, points, to_play == 1 ? 1.0f : 0.0f);
+        std::fill_n(out + 19 * points, points, static_cast<float>(-komi * to_play / points));
+        std::fill_n(out + 20 * points, points, static_cast<float>(move_number) / points);
     }
 };
 
@@ -476,10 +488,32 @@ private:
             tree_min_moves=min_moves;tree_score_utility=score_utility;
         }
         Node& root=*tree;
+        py::object array_evaluator=py::none();
+        if(py::getattr(evaluator, "native_array_protocol", py::bool_(false)).cast<bool>())
+            array_evaluator=py::getattr(evaluator, "evaluate_arrays", py::none());
+        const bool use_arrays=PyCallable_Check(array_evaluator.ptr());
         auto evaluate=[&](const std::vector<Path>& paths) {
-            py::list boards;
-            for(const auto& path:paths) boards.append(py::cast(path.back()->board));
-            py::tuple out=evaluator(boards).cast<py::tuple>();
+            py::tuple out;
+            if(use_arrays) {
+                const int count=static_cast<int>(paths.size()), n=board.size, points=n*n;
+                py::array_t<float> features({count, 21, n, n});
+                py::array_t<bool> legal({count, points+1});
+                for(int i=0;i<count;++i) {
+                    const Node* leaf=paths[i].back();
+                    leaf->board.write_features(features.mutable_data()+i*21*points, leaf->legal);
+                    bool* mask=legal.mutable_data()+i*(points+1);
+                    std::copy_n(leaf->legal.begin(), points, mask);
+                    // min_moves suppresses pass only in search selection. The
+                    // network must still see the original board's legal pass.
+                    mask[points]=leaf->board.legal(points);
+                }
+                out=array_evaluator(features, legal).cast<py::tuple>();
+            } else {
+                // Preserve the public board-callback API for custom callers.
+                py::list boards;
+                for(const auto& path:paths) boards.append(py::cast(path.back()->board));
+                out=evaluator(boards).cast<py::tuple>();
+            }
             if(out.size()!=2 && out.size()!=3) throw std::invalid_argument("evaluator must return (policies, values[, scores])");
             auto p=py::array_t<float,py::array::c_style|py::array::forcecast>::ensure(out[0]);
             auto v=py::array_t<float,py::array::c_style|py::array::forcecast>::ensure(out[1]);

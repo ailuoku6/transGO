@@ -5,6 +5,9 @@ from .config import SearchConfig
 
 
 class Evaluator:
+    # Native MCTS may call evaluate_arrays with owned, contiguous input arrays.
+    native_array_protocol = True
+
     def __init__(self, model, device, *, backend="torch", coreml_batch_size=16,
                  coreml_cache_dir="runs/coreml", coreml_layout="auto", coreml_batching="adaptive",
                  inference_cache_size=0, coreml_execution="dual"):

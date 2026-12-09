@@ -1,8 +1,9 @@
 """Production scheduler contracts: routing, backpressure and failure cleanup."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 import multiprocessing
 from types import SimpleNamespace
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from transformer_go.inference import InferenceServer
 from transformer_go.inference_cache import InferenceCache
 from transformer_go.coreml_dual import DeviceRuntime
-from tests.test_inference import ArrayEvaluator, arrays, client
+from tests.test_inference import ArrayEvaluator, arrays, client, init_spawned_client, spawned_request
 from tests.test_coreml_dual import fake_device, features
 
 
@@ -27,6 +28,115 @@ class DeviceProvider:
 
     def close(self):
         self.closed = True
+
+
+def costed_provider(ane_cost=.041, gpu_cost=.018, **kwargs):
+    provider = DeviceProvider(**kwargs)
+    for device, seconds in [('ane', ane_cost), ('gpu', gpu_cost)]:
+        provider.views[device].coreml = SimpleNamespace(estimate_seconds=lambda size, count, s=seconds: s)
+    return provider
+
+
+def request_batch(key='model', values=(1,), size=3):
+    features, legal = arrays(values, size)
+    return [(0, 1, key, features, legal)]
+
+
+@pytest.mark.parametrize('ane,gpu,expected', [(.041, .018, 'gpu'), (.01, .03, 'ane'), (None, None, 'ane')])
+def test_idle_device_choice_uses_cost_and_keeps_unknown_cost_order(ane, gpu, expected):
+    server = InferenceServer({'model': costed_provider(ane, gpu)}, 1, multiprocessing.get_context('spawn'))
+    with server:
+        batches = {device: request_batch() for device in ('ane', 'gpu')}
+        assert server._choose_device(batches, {}, 10, 1) == (expected, None)
+
+
+@pytest.mark.parametrize('now,pending_count,expected,delay', [
+    (10.005, 1, 'ane', None),  # waiting for GPU would finish later
+    (10.025, 1, None, .005),  # waiting for GPU would finish earlier
+    (10.031, 1, 'ane', None),  # overdue estimate cannot keep ANE idle
+    (10.025, 2, 'ane', None),  # backlog keeps the second device working
+])
+def test_busy_device_choice_is_bounded_and_does_not_defer_backlog(now, pending_count, expected, delay):
+    server = InferenceServer({'model': costed_provider(.041, .030)}, 2, multiprocessing.get_context('spawn'))
+    with server:
+        batches = {device: request_batch() for device in ('ane', 'gpu')}
+        inflight = {'gpu': (Future(), request_batch(), 10)}
+        device, wait = server._choose_device(batches, inflight, now, pending_count)
+        assert device == expected
+        assert wait is None if delay is None else wait == pytest.approx(delay)
+
+
+def test_estimates_use_request_model_geometry_and_batch_size():
+    providers = {'a': costed_provider(), 'b': costed_provider()}
+    calls = []
+    providers['b'].views['gpu'].coreml.estimate_seconds = lambda size, count: calls.append((size, count)) or .012
+    server = InferenceServer(providers, 1, multiprocessing.get_context('spawn'))
+    with server:
+        assert server._estimate_batch_seconds('gpu', request_batch('b', (1, 2, 3), 5)) == .012
+        assert calls == [(5, 3)]
+
+
+def test_cost_scheduler_dispatches_both_devices_with_a_backlog():
+    gpu_entered, ane_entered, release = threading.Event(), threading.Event(), threading.Event()
+
+    class Blocking(ArrayEvaluator):
+        def __init__(self, entered):
+            super().__init__()
+            self.entered = entered
+
+        def evaluate_arrays(self, features, legal):
+            self.entered.set()
+            assert release.wait(5)
+            return super().evaluate_arrays(features, legal)
+
+    provider = costed_provider(10, 1, ane=Blocking(ane_entered), gpu=Blocking(gpu_entered))
+    server = InferenceServer({'model': provider}, 3, multiprocessing.get_context('spawn'), 16, 0)
+    with server, ThreadPoolExecutor(3) as pool:
+        try:
+            first = pool.submit(client(server, 0).evaluate_arrays, *arrays(range(16)))
+            assert gpu_entered.wait(5)
+            rest = [pool.submit(client(server, i).evaluate_arrays, *arrays(range(16))) for i in (1, 2)]
+            assert ane_entered.wait(5)
+        finally:
+            release.set()
+        for future in [first, *rest]:
+            np.testing.assert_array_equal(future.result(5)[1], np.arange(16))
+    assert all(server.device_calls[d] > 0 for d in ('ane', 'gpu'))
+    assert server.stats()['model']['device_selection'] == 'estimated-completion-time'
+
+
+def test_cost_scheduler_waits_for_completion_and_wakes_without_polling(monkeypatch):
+    entered, release, deferred = threading.Event(), threading.Event(), threading.Event()
+
+    class Blocking(ArrayEvaluator):
+        def evaluate_arrays(self, features, legal):
+            entered.set()
+            assert release.wait(5)
+            return super().evaluate_arrays(features, legal)
+
+    provider = costed_provider(10, 1, gpu=Blocking())
+    server = InferenceServer({'model': provider}, 2, multiprocessing.get_context('spawn'), 16, 0)
+    choose = server._choose_device
+
+    def track(*args):
+        device, delay = choose(*args)
+        if delay is not None:
+            deferred.set()
+        return device, delay
+
+    monkeypatch.setattr(server, '_choose_device', track)
+    with server, ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(client(server, 0).evaluate_arrays, *arrays(range(16)))
+            assert entered.wait(5)
+            second = pool.submit(client(server, 1).evaluate_arrays, *arrays(range(16)))
+            assert deferred.wait(5)
+        finally:
+            release.set()
+        first.result(5)
+        second.result(5)
+    assert server.device_calls == {'ane': 0, 'gpu': 2}
+    assert server.device_waits > 0
 
 
 def test_fast_device_does_not_wait_for_slow_device():
@@ -69,6 +179,7 @@ def test_multimodel_geometry_and_oversized_requests_are_routed():
     assert stats['a']['positions'] == 34 and stats['b']['positions'] == 3
     assert all(r['max_batch_size'] <= 16 for r in stats.values())
     assert stats['a']['scheduler'] == 'independent-device-queues'
+    assert stats['a']['scheduler_wakeup'] == 'request-or-completion-event'
     assert sum(sum(v['device_dispatches'].values()) for v in stats.values()) == sum(server.device_calls.values())
     assert all(p.closed for p in providers.values())
 
@@ -83,6 +194,54 @@ def test_service_error_wakes_waiter_and_closes_owners():
             with pytest.raises(RuntimeError, match='stopped'):
                 client(server, 0, timeout=2).evaluate_arrays(*arrays([1]))
     assert provider.closed and not server.thread.is_alive()
+
+
+def test_all_waiting_clients_flush_partial_batches_without_timer():
+    providers = {key: DeviceProvider() for key in ('a', 'b')}
+    server = InferenceServer(providers, 3, multiprocessing.get_context('spawn'), 16, 60_000)
+    with server, ThreadPoolExecutor(3) as pool:
+        barrier = threading.Barrier(3)
+        def run(index, key, size):
+            barrier.wait(5)
+            return client(server, index, key).evaluate_arrays(*arrays([index], size))
+        futures = [pool.submit(run, i, key, size)
+                   for i, (key, size) in enumerate([('a', 3), ('b', 3), ('a', 5)])]
+        for i, future in enumerate(futures):
+            np.testing.assert_array_equal(future.result(5)[1], [i])
+    assert sum(s['positions'] for s in server.stats().values()) == 3
+
+
+def test_single_request_does_not_copy_batch_and_keeps_collection_window(monkeypatch):
+    provider = DeviceProvider()
+    server = InferenceServer({'model': provider}, 2, multiprocessing.get_context('spawn'), 16, 40)
+    def unnecessary_copy(*args, **kwargs):
+        raise AssertionError('single request should not concatenate input arrays')
+    monkeypatch.setattr('transformer_go.inference.np.concatenate', unnecessary_copy)
+    with server:
+        began = time.monotonic()
+        outputs = client(server, 0).evaluate_arrays(*arrays([7]))
+        assert time.monotonic() - began >= .03
+        np.testing.assert_array_equal(outputs[1], [7])
+    assert not any(t.name == 'inference-requests' for t in threading.enumerate())
+
+
+def test_event_driven_server_stops_while_idle():
+    server = InferenceServer({'model': DeviceProvider()}, 1, multiprocessing.get_context('spawn'))
+    with server:
+        pass
+    assert not server.thread.is_alive()
+    assert not any(t.name == 'inference-requests' for t in threading.enumerate())
+
+
+def test_event_scheduler_routes_real_spawned_workers():
+    context = multiprocessing.get_context('spawn')
+    server = InferenceServer({'model': DeviceProvider()}, 2, context, 16, 1000)
+    with server, ProcessPoolExecutor(2, mp_context=context, initializer=init_spawned_client,
+                                    initargs=(server.channels, context.Barrier(2))) as pool:
+        futures = [pool.submit(spawned_request, value) for value in (3, 7)]
+        assert [future.result(15) for future in futures] == [[3], [7]]
+    assert server.stats()['model']['positions'] == 2
+    assert not any(t.name == 'inference-requests' for t in threading.enumerate())
 
 
 @pytest.mark.parametrize('marker,expected', [(-1, 'injected'), (-2, 'exited|EOF|disconnected'), (-3, 'timed out')])

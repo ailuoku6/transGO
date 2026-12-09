@@ -1,0 +1,54 @@
+{
+  "8": {
+    "selfplay": {
+      "mean_seconds": {
+        "baseline": 5.069374833488837,
+        "candidate": 4.758268353994936
+      },
+      "throughput_gain_pct": 6.53822895954792,
+      "parent_cpu_reduction_pct": 19.205370688009648,
+      "paired_gains_pct": [
+        7.705212129779393,
+        5.3826103923706015
+      ]
+    },
+    "evaluation": {
+      "mean_seconds": {
+        "baseline": 5.139767145738006,
+        "candidate": 4.808362875133753
+      },
+      "throughput_gain_pct": 6.8922475114783,
+      "parent_cpu_reduction_pct": 12.450817412515658,
+      "paired_gains_pct": [
+        10.014125882248702,
+        3.751773595382435
+      ]
+    }
+  },
+  "1": {
+    "selfplay": {
+      "mean_seconds": {
+        "baseline": 1.5266529994551092,
+        "candidate": 1.5135384791065007
+      },
+      "throughput_gain_pct": 0.866480801753422,
+      "parent_cpu_reduction_pct": 33.8025486339278,
+      "paired_gains_pct": [
+        2.499825963405633,
+        -0.8075080537632728
+      ]
+    },
+    "evaluation": {
+      "mean_seconds": {
+        "baseline": 1.511545125162229,
+        "candidate": 1.5015936663839966
+      },
+      "throughput_gain_pct": 0.6627264752785411,
+      "parent_cpu_reduction_pct": 33.52884752750056,
+      "paired_gains_pct": [
+        1.3286297498873667,
+        0.004411699157302884
+      ]
+    }
+  }
+}

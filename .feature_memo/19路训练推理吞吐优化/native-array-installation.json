@@ -1,0 +1,5 @@
+{
+  "method": "atomic rename of validated isolated build; no process restart",
+  "baseline_sha256": "0b541acd2fc265091451216f9db817bbe8e5b60f1d087fd0d49699cac865e8ab",
+  "candidate_sha256": "287d337eeb21fd1af97c3da19e3202278c3d4eb6d95e32330c34215696d839e0"
+}

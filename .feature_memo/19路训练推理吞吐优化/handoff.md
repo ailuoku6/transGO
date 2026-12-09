@@ -1,10 +1,15 @@
 # 接续
 
-先读异步16正式接入.md和async-production.json。用户最新明确要求将GPU独立图＋异步16/16改入生产，已完成；此前“仅实验不默认”的决定已被新授权取代。
+2026-12-09：用户已要求正式修改设备选择。先读预计完成时间调度接入.md，再读三头导出与尾段调度实验.md；生产代码已完成，硬件验收记录见前者。
 
-- CoreML dual现在GPU使用独立linear图，ANE沿用layout（19路auto为channel_first）。公共InferenceServer自动启用独立设备队列；每设备一个在途任务，实际上限min(16, coreml_batch_size, inference_batch_size)。旧64/128命令自动限制到16。自博弈和candidate/baseline评估均覆盖，模型键隔离。
-- GPU/ANE共享DeviceRuntime但各有独立RPC锁，错误/超时回收双方，最后owner关闭设备；直接同步API兼容，物理桶也≤16。异步forward_seconds是设备并发区间总和。精确缓存按设备隔离。
-- 核心文件coreml_dual.py、inference.py、search.py；actors/pipeline/cli和README记录实际设置。无benchmarks依赖，无MLX升级，torch默认后端选项仍未改。
-- 正式19路两轮各16次400模拟搜索8.307/8.663秒；8种请求长度六头按同分配直接参考逐位一致；两轮3路自博弈→MLX训练→双模型评估通过，learner step2，设备全部回收。完整回归368 passed/38 skipped；日志计数更正后目标测试37 passed/11 skipped。
-- 用户此前看到并明确要求采用存在FP16差异的候选；历史扩展数值超0.005门槛仍见四方案实测报告.md，不能声称棋力非劣。历史前缀吞吐+43.2%不是完整训练轮保证。
-- 新启动CoreML dual命令自动生效；运行中进程不会热更新。本轮未见训练在运行，未重启任何用户任务，initial SHA不变。
+最新运行状态：23:36（上海）收尾两次ps均无原训练PID23443或其他loop；退出原因/时刻未知，未执行停止/重启训练操作，也未自行恢复。第14轮candidate/learner已保存，评估37份SGF最新23:25，尚无iteration-0014.json。4/8短测未连续记录后台训练状态，不能声称负载恒定。
+
+- 授权：保持500轮训练PID23443运行，可以交替硬件短测并标注后台负载。不得暂停、重启或热更新原训练。Python调度改动仅新父进程/正常续训生效，跨阶段新worker不刷新原父进程已导入模块。
+- 正式策略：按模型/棋盘/物理batch的预热与在线EWMA耗时选择空闲设备；积压请求保持GPU+ANE并行。单批请求可有界等待预计更快的忙设备，超过原估计就使用空闲设备。日志device_selection=estimated-completion-time、server_device_waits。未知成本回退原顺序。
+- 保留GPU linear/ANE auto图、每设备16及单在途、事件唤醒、模型隔离、六头导出、400搜索和训练/门控预算。此次没有默认接入三头或修改worker数。
+- 本轮回归409 passed/38 skipped；定向48 passed/4 skipped，涵盖成本/物理桶隔离、在线更新、等待上界、积压双设备和完成事件。实机验收通过：冻结initial.pt、1worker自博弈GPU50/ANE1（根batch1ANE更快），8worker双模型评估GPU285/ANE122；各2手、进程均回收。后台训练运行，不能算加速对照。原始production-device-selection.json。
+- 前轮三头实验：两权重152组输出逐位一致；32组576手中8worker三头自博弈无明显收益、评估约3%。单worker成本排序吞吐2.49×/2.21×仅开局4手，不能外推整轮；完整尾段/长期棋力仍未验证。
+- C++原生数组/事件调度已实现；旧基线与安装记录见原生数组与剩余瓶颈.md、事件调度优化.md。原生命令不变，工作区有多轮未提交改动，请保留。
+- 独立已知问题：gatekeeper的100*.55浮点边界使55分提前接受延迟，尚未修改；不属于本轮设备选择。详见后续加速评估-20261209.md。
+- 随后4/8worker等工作量两轮短测已完成（4与8worker对照.md）：自博弈平均9.457/9.499秒，基本持平；评估10.990/11.820秒，4均值省7.02%墙钟但单轮快慢反转，不稳定。未改原8/8配置，4/4仅候选；原训练收尾已退出，见顶部状态。
+- 下一步：下次正常启动观察phase_seconds与inference_progress，必要时补真实尾段及2活跃worker对照。已有GPU/ANE数值差异可能改变搜索轨迹，不能声称长期棋力非劣或整轮固定倍率。
