@@ -113,12 +113,14 @@ def validate_gradients(learner, arrays):
 _PREFIX = None
 
 
-def init_prefix(channels, raw, phase, moves):
+def init_prefix(channels, raw, phase, moves, ready=None):
     from transformer_go.inference import worker_evaluators
     global _PREFIX
     torch.set_num_threads(1)
     keys = ("selfplay",) if phase == "selfplay" else ("candidate", "baseline")
     _PREFIX = (worker_evaluators(channels, keys), from_dict(raw), phase, moves)
+    if ready is not None:
+        ready.wait(timeout=180)
 
 
 def prefix_job(index):
@@ -150,6 +152,8 @@ def prefix_job(index):
 
 
 def worker_trial(spec):
+    if spec.get("cpu_affinity") is not None:
+        os.sched_setaffinity(0, set(spec["cpu_affinity"]))
     from transformer_go.checkpoint import load_checkpoint
     from transformer_go.cuda_runtime import CUDALearner, CUDABatches, CUDAInference, configure_cuda
     from transformer_go.model import PolicyValueNet
@@ -162,8 +166,9 @@ def worker_trial(spec):
     config.cuda.compile_train = config.cuda.compile_inference = mode != "eager"
     if mode != "eager":
         config.cuda.train_compile_mode = config.cuda.inference_compile_mode = mode
-    # No unseen padded buckets in this microbenchmark; search adds small sizes.
-    config.cuda.inference_batch_sizes = sorted({1, 8, 16, count} if count >= 16 else {1, count})
+    # Search produces variable batches. Retain intermediate production buckets
+    # so a 32-row request is not padded to a 128/256-row tuning cap.
+    config.cuda.inference_batch_sizes = sorted({1, count, *[n for n in (8, 16, 32, 64, 128, 256, 512) if n <= count]})
     seed_all(config.seed)
     device = torch.device(config.device)
     if spec.get("checkpoint"):
@@ -250,17 +255,36 @@ def worker_trial(spec):
         row["startup_seconds"] = time.perf_counter() - startup
         context = multiprocessing.get_context("spawn")
         server = InferenceServer(evaluators, spec["workers"], context, count, spec["wait_ms"])
-        started = time.perf_counter()
-        with server, ProcessPoolExecutor(spec["workers"], mp_context=context,
-                                         initializer=init_prefix,
-                                         initargs=(server.channels, config.to_dict(), phase, spec["moves"])) as pool:
-            # Include process startup: wall time is not an isolated kernel metric.
-            moves = sum(pool.map(prefix_job, range(spec["workers"])))
-        elapsed = time.perf_counter() - started
+        with server:
+            # Asynchronous CUDA warmup runs in its persistent executor. Keep
+            # that startup outside the measured search for every candidate.
+            row["startup_seconds"] = time.perf_counter() - startup
+            search_epoch_start = time.time()
+            started = time.perf_counter()
+            ready = context.Barrier(spec["workers"] + 1) if spec.get('exclude_worker_startup') else None
+            worker_startup = 0.0
+            with ProcessPoolExecutor(spec["workers"], mp_context=context,
+                                     initializer=init_prefix,
+                                     initargs=(server.channels, config.to_dict(), phase, spec["moves"], ready)) as pool:
+                # Include process startup: this is not a kernel-only metric.
+                if ready is not None:
+                    futures = [pool.submit(prefix_job, i) for i in range(spec['workers'])]
+                    ready.wait(timeout=180)
+                    worker_startup = time.perf_counter() - started
+                    search_epoch_start = time.time()
+                    started = time.perf_counter()
+                    moves = sum(future.result() for future in futures)
+                else:
+                    moves = sum(pool.map(prefix_job, range(spec["workers"])))
+            elapsed = time.perf_counter() - started
+            search_epoch_end = time.time()
         positions = sum(stats["positions"] for stats in server.stats().values())
         return {**row, "phase": phase, "workers": spec["workers"], "wait_ms": spec["wait_ms"],
                 "seconds": elapsed, "moves": moves, "moves_per_second": moves / elapsed,
                 "median_seconds": elapsed, "positions_per_second": positions / elapsed,
+                "search_epoch_start": search_epoch_start, "search_epoch_end": search_epoch_end,
+                "worker_startup_seconds": worker_startup,
+                "positions_per_second_with_startup": positions / (elapsed + worker_startup),
                 "inference": server.stats(), "note": "short prefixes, not full games or long-run strength"}
     row.update(median_seconds=statistics.median(times), times=times,
                positions_per_second=count/statistics.median(times),

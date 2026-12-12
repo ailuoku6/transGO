@@ -118,6 +118,30 @@ def test_cuda_step_resume_portability_and_nonfinite_rollback(tmp_path, precision
 
 
 @cuda_only
+@pytest.mark.parametrize('fused', [False, True])
+def test_cuda_staged_pinned_inputs_preserve_mask_padding_and_outputs(fused):
+    from transformer_go.cuda_runtime import CUDAInference
+    config = load_config('configs/smoke.yaml')
+    config.cuda.compile_inference = False
+    config.cuda.inference_precision = 'fp16'
+    config.cuda.fused_inference = fused
+    config.cuda.inference_batch_sizes = [1, 4]
+    runtime = CUDAInference(PolicyValueNet(config.model).cuda().eval(), 'cuda', config.cuda)
+    arrays = replay_arrays(count=3)
+    arrays['legal'][:, 0] = False
+    expected = runtime.evaluate(arrays['features'], arrays['legal'])
+    host = torch.zeros((4, *arrays['features'].shape[1:]), pin_memory=True)
+    legal = torch.ones((4, arrays['legal'].shape[1]), dtype=torch.bool, pin_memory=True)
+    host[:3].copy_(torch.from_numpy(arrays['features']))
+    legal[:3].copy_(torch.from_numpy(arrays['legal']))
+    actual = runtime.evaluate(arrays['features'], arrays['legal'], pinned_inputs=(host, legal))
+    for a, b in zip(actual, expected):
+        np.testing.assert_array_equal(a, b)
+    assert np.all(actual[0][:, 0] == 0)
+    runtime.close()
+
+
+@cuda_only
 @pytest.mark.parametrize("prefetch", [False, True])
 def test_cuda_prefetch_preserves_batches_and_exact_sampling_rng(prefetch):
     from transformer_go.cuda_runtime import CUDABatches
@@ -137,12 +161,13 @@ def test_cuda_prefetch_preserves_batches_and_exact_sampling_rng(prefetch):
 
 @cuda_only
 @pytest.mark.parametrize("compiled", [False, True])
-def test_cuda_inference_buckets_mask_and_split_match_full_heads(compiled):
+@pytest.mark.parametrize("fused", [False, True])
+def test_cuda_inference_buckets_mask_and_split_match_full_heads(compiled, fused):
     from transformer_go.cuda_runtime import CUDAInference
     from transformer_go.search import Evaluator
     config = load_config("configs/smoke.yaml")
     settings = CUDAConfig(inference_precision="fp32", tf32=False,
-                          compile_inference=compiled, inference_batch_sizes=[1, 4])
+                          compile_inference=compiled, inference_batch_sizes=[1, 4], fused_inference=fused)
     model = PolicyValueNet(config.model).cuda().eval()
     backend = CUDAInference(model, torch.device("cuda"), settings)
     backend.prepare(3, [1, 4])
@@ -241,12 +266,20 @@ def test_tuner_never_installs_a_changed_learning_batch_or_failed_scope(tmp_path,
 
 
 @cuda_only
-def test_cuda_parallel_two_round_loop_uses_both_models_and_resumes(tmp_path):
+@pytest.mark.parametrize('transport', [False, True, 'compiled'])
+def test_cuda_parallel_two_round_loop_uses_both_models_and_resumes(tmp_path, transport):
     from transformer_go.pipeline import run_pipeline
     from transformer_go.checkpoint import load_checkpoint
     config = load_config('configs/smoke.yaml')
     config.device = 'cuda'
     config.cuda.compile_train = config.cuda.compile_inference = False
+    config.cuda.shared_memory = config.cuda.fused_inference = config.cuda.async_inference = bool(transport)
+    if transport == 'compiled':
+        config.cuda.compile_inference = True
+        config.cuda.inference_compile_mode = 'reduce-overhead'
+        config.cuda.inference_precision = 'fp16'
+        config.cuda.process_inference = True
+        config.cuda.inference_queue_depth = 2
     config.cuda.inference_batch_sizes = [1, 4, 8]
     run_pipeline(config, torch.device('cuda'), tmp_path, iterations=2,
                  selfplay_games=2, train_steps=2, eval_games=2,

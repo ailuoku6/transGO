@@ -1,0 +1,56 @@
+board_size: 19
+komi: 7.5
+rules: chinese-area-psk
+device: cuda:0
+seed: 42
+model:
+  channels: 21
+  width: 192
+  layers: 8
+  heads: 6
+  window: 5
+  global_every: 2
+search:
+  simulations: 400
+  batch_size: 16
+  c_puct: 1.5
+  virtual_loss: 1.0
+  dirichlet_alpha: 0.15
+  dirichlet_epsilon: 0.25
+  temperature_moves: 20
+train:
+  backend: torch
+  batch_size: 32
+  lr: 0.0001
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  replay_positions: 100000
+  score_weight: 0.3
+  ownership_weight: 0.2
+  moves_weight: 0.1
+  policy_soft_weight: 0.25
+  policy_soft_exponent: 0.25
+  value_label_smoothing: 0.02
+  ownership_label_smoothing: 0.02
+  ownership_neutral_smoothing: 0.15
+  score_robust_weight: 0.25
+  score_student_t_df: 5.0
+cuda:
+  train_precision: bf16
+  inference_precision: bf16
+  tf32: true
+  compile_train: true
+  compile_inference: true
+  train_compile_mode: default
+  inference_compile_mode: default
+  fused_adamw: true
+  prefetch: true
+  sdpa: true
+  inference_batch_sizes:
+  - 1
+  - 8
+  - 16
+  - 32
+  - 64
+  - 128
+  - 256

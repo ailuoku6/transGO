@@ -85,6 +85,11 @@ class CUDAConfig:
     fused_adamw: bool = True
     prefetch: bool = True
     sdpa: bool = True
+    shared_memory: bool = False
+    fused_inference: bool = False
+    async_inference: bool = False
+    process_inference: bool = False
+    inference_queue_depth: int = 1
     inference_batch_sizes: list[int] = field(default_factory=lambda: [1, 8, 16, 32, 64, 128, 256, 512])
 
     def __post_init__(self):
@@ -94,9 +99,12 @@ class CUDAConfig:
         for mode in (self.train_compile_mode, self.inference_compile_mode):
             if mode not in ("default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"):
                 raise ValueError("invalid CUDA compile_mode")
-        for name in ("tf32", "compile_train", "compile_inference", "fused_adamw", "prefetch", "sdpa"):
+        for name in ("tf32", "compile_train", "compile_inference", "fused_adamw", "prefetch", "sdpa",
+                     "shared_memory", "fused_inference", "async_inference", "process_inference"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"cuda.{name} must be boolean")
+        if type(self.inference_queue_depth) is not int or not 1 <= self.inference_queue_depth <= 4:
+            raise ValueError('CUDA inference_queue_depth must be an integer from 1 to 4')
         if (not self.inference_batch_sizes or
                 any(type(n) is not int or n < 1 for n in self.inference_batch_sizes) or
                 self.inference_batch_sizes != sorted(set(self.inference_batch_sizes))):

@@ -37,7 +37,7 @@ def arrays(values, size=3):
 
 def client(server, index, key="model", timeout=5):
     return RemoteEvaluator(server.requests, server.responses[index], server.stopped, index,
-                           key, server.max_batch_size, timeout)
+                           key, server.max_batch_size, timeout, shared_slots=server.shared_slots)
 
 
 def test_cross_client_batching_routes_variable_requests_and_separates_models():
@@ -121,16 +121,39 @@ def spawned_request(value):
     return _REMOTE.evaluate_arrays(*arrays([value]))[1].tolist()
 
 
-def test_real_spawned_workers_merge_in_parent():
+@pytest.mark.parametrize('shared', [False, True])
+def test_real_spawned_workers_merge_in_parent(shared):
     context = multiprocessing.get_context("spawn")
     model = ArrayEvaluator()
-    server = InferenceServer({"model": model}, 2, context, max_wait_ms=1000)
+    server = InferenceServer({"model": model}, 2, context, max_wait_ms=1000,
+                             shared_memory=shared, shared_geometry=(21, 3, 3))
     with server, ProcessPoolExecutor(2, mp_context=context, initializer=init_spawned_client,
                                      initargs=(server.channels, context.Barrier(2))) as pool:
         futures = [pool.submit(spawned_request, value) for value in (3, 7)]
         assert [future.result(timeout=30) for future in futures] == [[3], [7]]
     assert model.batches == [2]
     assert server.stats()["model"]["cross_client_batches"] == 1
+
+
+def test_shared_slots_preserve_results_route_models_and_fall_back_for_large_requests():
+    a, b = ArrayEvaluator(), ArrayEvaluator(100)
+    server = InferenceServer({'a': a, 'b': b}, 1, multiprocessing.get_context('spawn'),
+                             max_batch_size=64, max_wait_ms=0, shared_memory=True,
+                             shared_geometry=(21, 3, 3))
+    with server:
+        first = client(server, 0, 'a').evaluate_arrays(*arrays([1, 2]))
+        np.testing.assert_array_equal(client(server, 0, 'b').evaluate_arrays(*arrays([3]))[1], [103])
+        # The slot is bounded to 32 rows even with a larger aggregate GPU cap.
+        np.testing.assert_array_equal(client(server, 0, 'a').evaluate_arrays(*arrays(list(range(40))))[1], range(40))
+        np.testing.assert_array_equal(client(server, 0, 'b').evaluate_arrays(*arrays([4], size=5))[1], [104])
+        a.fail = True
+        with pytest.raises(RuntimeError, match='injected model failure'):
+            client(server, 0, 'a').evaluate_arrays(*arrays([5]))
+        a.fail = False
+        np.testing.assert_array_equal(client(server, 0, 'a').evaluate_arrays(*arrays([6]))[1], [6])
+        np.testing.assert_array_equal(first[1], [1, 2])
+        np.testing.assert_array_equal(first[0][:, 0], [1, 2])
+        assert server._shared_pending == {}
 
 
 def test_real_parallel_evaluation_uses_central_models(tmp_path):

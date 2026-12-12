@@ -27,7 +27,7 @@ def configure_cuda(model, device, settings=None):
     device = torch.device(device)
     if device.type != "cuda":
         raise ValueError("CUDA execution requires a CUDA device")
-    torch.cuda.set_device(device)
+    torch.cuda.set_device(device.index if device.index is not None else torch.cuda.current_device())
     hardware = cuda_hardware(device)
     # RTX 5090 is sm_120. Old wheels can enumerate it and then fail at launch.
     if hardware["capability"][0] >= 12 and not any(
@@ -117,6 +117,15 @@ class CUDALearner:
                           "prefetch": settings.prefetch, "hardware": self.hardware}
 
     def step(self, batch):
+        # FP16 may overflow at GradScaler's initial scale. Retry the same batch
+        # at a smaller scale without consuming another replay sample or update.
+        for _ in range(16):
+            result = self._step_attempt(batch)
+            if result is not None:
+                return result
+        raise FloatingPointError("nonfinite CUDA gradient norm after scale backoff; optimizer was not updated")
+
+    def _step_attempt(self, batch):
         if self.config.cuda.compile_train and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
             torch.compiler.cudagraph_mark_step_begin()
         self.optimizer.zero_grad(set_to_none=True)
@@ -128,7 +137,12 @@ class CUDALearner:
         grad = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.train.grad_clip,
                                               error_if_nonfinite=False, foreach=True)
         values = torch.stack([value.detach() for value in loss.values()] + [grad.detach()]).float().cpu()
-        if not torch.isfinite(values).all():
+        if not torch.isfinite(values[:-1]).all():
+            raise FloatingPointError("nonfinite CUDA loss or gradient norm; optimizer was not updated")
+        if not torch.isfinite(values[-1]):
+            if self.scaler.is_enabled():
+                self.scaler.update()
+                return None
             raise FloatingPointError("nonfinite CUDA loss or gradient norm; optimizer was not updated")
         self.scaler.step(self.optimizer)
         self.scaler.update()
@@ -211,11 +225,19 @@ class CUDAInference:
     """Single-device predictor with bounded, reusable batch/geometry buckets."""
     def __init__(self, model, device, settings=None):
         self.model, self.device = model, torch.device(device)
+        if self.device.type == "cuda" and self.device.index is None:
+            self.device = torch.device("cuda", torch.cuda.current_device())
         self.settings = settings or CUDAConfig()
+        if (self.settings.async_inference and self.settings.compile_inference
+                and self.settings.inference_compile_mode in ('reduce-overhead', 'max-autotune')
+                and not self.settings.process_inference):
+            raise ValueError('thread-based asynchronous CUDA inference requires default or max-autotune-no-cudagraphs; enable process_inference for CUDA Graph capture')
         self.hardware = configure_cuda(model, self.device, self.settings)
         self.dtype = precision_dtype(self.settings.inference_precision, self.device)
         self.runners = {}
         self.input_buffers = {}
+        self.legal_buffers = {}
+        self.prepared_board_sizes = set()
         self.prepare_seconds = 0.0
 
     def _runner(self, board_size):
@@ -224,28 +246,45 @@ class CUDAInference:
             self.model._geometry(torch.empty(1, self.model.config.channels, board_size, board_size,
                                               device=self.device))
 
-            def predict(features):
+            def predict(features, legal=None):
                 with autocast_context(self.dtype):
                     raw = self.model(features)
                 # Search uses three heads; compiler can eliminate unused aux heads.
-                return raw["policy_logits"].float(), raw["value_logits"].float(), raw["score_mean"].float()
+                policy, wdl, score = raw["policy_logits"].float(), raw["value_logits"].float(), raw["score_mean"].float()
+                if self.settings.fused_inference:
+                    policy = policy.masked_fill(~legal, float("-inf")).softmax(-1)
+                    wdl = wdl.softmax(-1)
+                    return torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:, None]), dim=1)
+                return policy, wdl, score
 
             self.runners[board_size] = compile_callable(predict, self.settings.compile_inference,
                                                        self.settings.inference_compile_mode)
         return self.runners[board_size]
 
     @torch.inference_mode()
-    def prepare(self, board_size, batch_sizes):
+    def prepare(self, board_size, batch_sizes, *, force=False):
+        self.prepared_board_sizes.add(board_size)
+        # CUDA Graph capture and execution must share their persistent host
+        # thread. InferenceServer warms asynchronous models in its executor.
+        if self.settings.async_inference and not force:
+            return
+        if self.settings.compile_inference and self.settings.inference_compile_mode in ('reduce-overhead', 'max-autotune'):
+            # cuDNN's FIND autotuner may try engines that cannot run inside a
+            # graph capture. Use its capture-compatible heuristic selection.
+            torch.backends.cudnn.benchmark = False
         started = time.perf_counter()
         for count in batch_sizes:
             features = np.zeros((count, self.model.config.channels, board_size, board_size), np.float32)
             legal = np.ones((count, board_size * board_size + 1), bool)
-            self.evaluate(features, legal)
+            # Compile, warm the selected kernels, then capture/replay before
+            # bounded client requests start. One call only triggers compilation.
+            for _ in range(3 if self.settings.compile_inference else 1):
+                self.evaluate(features, legal)
         torch.cuda.synchronize(self.device)
         self.prepare_seconds += time.perf_counter() - started
 
     @torch.inference_mode()
-    def evaluate(self, features, legal):
+    def evaluate(self, features, legal, *, pinned_inputs=None):
         # The centralized service runs in a fresh host thread. Select the
         # correct device there too, including CUDA Graphs on cuda:1 and beyond.
         torch.cuda.set_device(self.device)
@@ -263,19 +302,41 @@ class CUDAInference:
                                        torch.empty(shape, device=self.device))
         host, gpu = self.input_buffers[key]
         # Padding never affects other boards; no cross-board attention.
-        if count < bucket:
-            host[count:].zero_()
-        host[:count].copy_(torch.from_numpy(np.ascontiguousarray(features)))
+        if pinned_inputs is not None:
+            host = pinned_inputs[0]
+            if (host.shape != gpu.shape or not host.is_pinned() or host.dtype != torch.float32):
+                raise ValueError('invalid staged CUDA features')
+        else:
+            if count < bucket:
+                host[count:].zero_()
+            host[:count].copy_(torch.from_numpy(np.ascontiguousarray(features)))
         gpu.copy_(host, non_blocking=True)
         # mark_step_begin avoids graph-owned outputs being reused across requests.
         if self.settings.compile_inference and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
             torch.compiler.cudagraph_mark_step_begin()
-        policy, wdl, score = self._runner(size)(gpu)
-        mask = torch.as_tensor(np.ascontiguousarray(legal), device=self.device, dtype=torch.bool)
-        policy = policy[:count].masked_fill(~mask, float("-inf")).softmax(-1)
-        wdl = wdl[:count].softmax(-1)
-        # A single D2H transfer/synchronization for the entire search response.
-        packed = torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:count, None]), dim=1).cpu().numpy()
+        if self.settings.fused_inference:
+            if key not in self.legal_buffers:
+                shape = (bucket, size * size + 1)
+                self.legal_buffers[key] = (torch.empty(shape, dtype=torch.bool, pin_memory=True),
+                                           torch.empty(shape, dtype=torch.bool, device=self.device))
+            host_legal, gpu_legal = self.legal_buffers[key]
+            if pinned_inputs is not None:
+                host_legal = pinned_inputs[1]
+                if (host_legal.shape != gpu_legal.shape or not host_legal.is_pinned()
+                        or host_legal.dtype != torch.bool):
+                    raise ValueError('invalid staged CUDA legal mask')
+            else:
+                host_legal[count:].fill_(True)
+                host_legal[:count].copy_(torch.from_numpy(np.ascontiguousarray(legal, dtype=bool)))
+            gpu_legal.copy_(host_legal, non_blocking=True)
+            packed = self._runner(size)(gpu, gpu_legal).cpu().numpy()[:count]
+        else:
+            policy, wdl, score = self._runner(size)(gpu)
+            mask = torch.as_tensor(np.ascontiguousarray(legal), device=self.device, dtype=torch.bool)
+            policy = policy[:count].masked_fill(~mask, float("-inf")).softmax(-1)
+            wdl = wdl[:count].softmax(-1)
+            # A single D2H transfer/synchronization for the entire search response.
+            packed = torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:count, None]), dim=1).cpu().numpy()
         if not np.isfinite(packed).all():
             raise FloatingPointError("nonfinite CUDA search output")
         return (packed[:, :-2].copy(), packed[:, -2].copy(), packed[:, -1].copy())
@@ -284,3 +345,4 @@ class CUDAInference:
         torch.cuda.synchronize(self.device)
         self.runners.clear()
         self.input_buffers.clear()
+        self.legal_buffers.clear()

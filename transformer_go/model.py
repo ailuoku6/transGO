@@ -90,12 +90,26 @@ class PolicyValueNet(nn.Module):
         if n != m or features.shape[1] != self.config.channels:
             raise ValueError("expected [batch,21,N,N]")
         coords, local_mask = self._geometry(features)
-        x = self.stem(features).flatten(2).transpose(1, 2) + self.position(coords)
-        # Keep CUDA AMP activations in reduced precision across the concatenation.
+        stem = self.stem(features).flatten(2).transpose(1, 2)
+        position = self.position(coords)
+        # Keep the residual stream in FP32 under CUDA AMP. Attention and MLP
+        # matmuls still use Tensor Cores, without rounding every residual sum.
+        if features.is_cuda and torch.is_autocast_enabled("cuda"):
+            x = stem.float() + position.float()
+        else:
+            x = stem + position
         token = self.pass_token.to(x.dtype) if self.blocks[0].use_sdpa else self.pass_token
         x = torch.cat([x, token.expand(b, -1, -1)], dim=1)
         for i, block in enumerate(self.blocks):
             x = block(x, None if (i+1) % self.config.global_every == 0 else local_mask)
+        if features.is_cuda and torch.is_autocast_enabled("cuda"):
+            # Small output heads are sensitive to rounding in peaked policies.
+            # Keep them in FP32 while the expensive trunk matmuls use AMP.
+            with torch.autocast("cuda", enabled=False):
+                return self._heads(x.float(), legal_mask, b, n)
+        return self._heads(x, legal_mask, b, n)
+
+    def _heads(self, x, legal_mask, b, n):
         x = self.norm(x)
         pooled = x.mean(1)
         logits = self.policy(x).squeeze(-1)

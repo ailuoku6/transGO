@@ -28,13 +28,15 @@ class RemoteEvaluator:
     native_array_protocol = True
 
     def __init__(self, requests, responses, stopped, client_id, model_key,
-                 max_batch_size, timeout=120.0, request_ids=None, cancelled=None):
+                 max_batch_size, timeout=120.0, request_ids=None, cancelled=None, shared_slots=None):
         self.requests, self.responses, self.stopped = requests, responses, stopped
         self.client_id, self.model_key = client_id, model_key
         self.max_batch_size, self.timeout = max_batch_size, timeout
         self.request_ids = count(1) if request_ids is None else request_ids
         self.calls = self.positions = 0
         self.cancelled = cancelled
+        self.shared_slots = shared_slots
+        self.shared_views = shared_slots.views(client_id) if shared_slots is not None else None
 
     def __call__(self, boards):
         features = np.stack([board.features() for board in boards])
@@ -53,8 +55,15 @@ class RemoteEvaluator:
             self.calls += 1
             request_id = next(self.request_ids)
             end = start + self.max_batch_size
-            self.requests.put((self.client_id, request_id, self.model_key,
-                               features[start:end], legal[start:end]))
+            batch, mask = features[start:end], legal[start:end]
+            shared = self.shared_slots is not None and self.shared_slots.accepts(batch, mask)
+            if shared:
+                host, host_legal, _ = self.shared_views
+                np.copyto(host[:len(batch)], batch)
+                np.copyto(host_legal[:len(batch)], mask)
+                self.requests.put((self.client_id, request_id, self.model_key, len(batch), None))
+            else:
+                self.requests.put((self.client_id, request_id, self.model_key, batch, mask))
             deadline = time.monotonic() + self.timeout
             while True:
                 try:
@@ -67,19 +76,27 @@ class RemoteEvaluator:
                 raise RuntimeError("central inference response sequence mismatch")
             if error is not None:
                 raise RuntimeError(f"central inference failed: {error}")
+            if shared:
+                if outputs is not None:
+                    raise RuntimeError("invalid shared inference response")
+                data = self.shared_views[2][:len(batch)]
+                # Retain ownership after the client reuses its slot.
+                outputs = (data[:, :-2].copy(), data[:, -2].copy(), data[:, -1].copy())
             self.positions += len(features[start:end])
             parts.append(outputs)
         return parts[0] if len(parts) == 1 else tuple(np.concatenate([part[i] for part in parts]) for i in range(3))
 
 
 def worker_evaluators(channels, model_keys, cancelled=None):
-    requests, responses, ids, stopped, max_batch_size = channels
+    requests, responses, ids, stopped, max_batch_size, *extra = channels
+    shared_slots = extra[0] if extra else None
     # A dead service must not make worker exit wait for an unread queue pipe.
     requests.cancel_join_thread()
     client_id = ids.get(timeout=30)
     request_ids = count(1)
     return tuple(RemoteEvaluator(requests, responses[client_id], stopped, client_id, key,
-                                 max_batch_size, request_ids=request_ids, cancelled=cancelled) for key in model_keys)
+                                 max_batch_size, request_ids=request_ids, cancelled=cancelled,
+                                 shared_slots=shared_slots) for key in model_keys)
 
 
 class InferenceServer:
@@ -92,19 +109,48 @@ class InferenceServer:
     running games have exited, including discarded gatekeeper games.
     """
     def __init__(self, evaluators, workers, context, max_batch_size=256, max_wait_ms=2.0,
-                 *, report=None, phase=None):
+                 *, report=None, phase=None, shared_memory=None, shared_geometry=None):
         validate_batching(max_batch_size, max_wait_ms)
         if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
             raise ValueError("inference workers must be a positive integer")
         self.evaluators = evaluators
+        self._context = context
         self.workers, self.max_batch_size = workers, max_batch_size
         self.cuda_batching = any(getattr(e, "cuda", None) is not None for e in evaluators.values())
+        self.shared_slots = None
+        self._shared_pending = {}
+        if shared_memory is None:
+            shared_memory = any(getattr(getattr(getattr(e, 'cuda', None), 'settings', None),
+                                        'shared_memory', False) for e in evaluators.values())
+        if shared_memory:
+            from .inference_ipc import SharedInferenceSlots
+            if shared_geometry is None:
+                geometries = {(e.model.config.channels, size, size) for e in evaluators.values()
+                              if getattr(e, 'cuda', None) is not None for size in e.cuda.prepared_board_sizes}
+                if len(geometries) != 1:
+                    raise ValueError('shared inference requires one prepared geometry')
+                shared_geometry = geometries.pop()
+            # Bound host storage even when the GPU cap is much larger than
+            # individual leaf requests. Larger requests use the queue path.
+            self.shared_slots = SharedInferenceSlots(context, workers, min(max_batch_size, 32), shared_geometry)
         self._device_evaluators = {}
         views = {key: evaluator.device_evaluators() if hasattr(evaluator, 'device_evaluators') else None
                  for key, evaluator in evaluators.items()}
         if views and all(views.values()):
             self.max_batch_size = min(max_batch_size, *(e.coreml.device_batch_size for e in evaluators.values()))
             self._device_evaluators = {d: {key: view[d] for key, view in views.items()} for d in ('ane', 'gpu')}
+        elif self.cuda_batching and any(getattr(e.cuda.settings, 'async_inference', False)
+                                       for e in evaluators.values() if getattr(e, 'cuda', None) is not None):
+            # A persistent CUDA executor lets the receiver drain worker queues
+            # while the device is busy, preserving model/geometry isolation.
+            self._device_evaluators = {'cuda': evaluators}
+            depth = max(e.cuda.settings.inference_queue_depth for e in evaluators.values())
+            if depth > 1 and not all(e.cuda.settings.process_inference for e in evaluators.values()):
+                raise ValueError('CUDA inference prefetch requires process_inference')
+            for index in range(1, depth):
+                # Logical queue slots share one serialized GPU process. Queue
+                # the next real batch while the current batch is executing.
+                self._device_evaluators[f'cuda-queued-{index}'] = evaluators
         self.device_batch_sizes = {d: self.max_batch_size for d in self._device_evaluators}
         self.device_calls = {d: 0 for d in self._device_evaluators}
         self.device_waits = 0
@@ -119,6 +165,11 @@ class InferenceServer:
         self.stopped = context.Event()
         self.thread = threading.Thread(target=self._serve, name="central-inference", daemon=True)
         self.error = None
+        self._cuda_executor = None
+        self.cuda_process = any(getattr(getattr(getattr(e, 'cuda', None), 'settings', None),
+                                       'process_inference', False) for e in evaluators.values())
+        if self.cuda_process and ('cuda' not in self._device_evaluators or self.shared_slots is None):
+            raise ValueError('CUDA process inference requires asynchronous shared-memory inference')
         self.report, self.phase = report, phase
         self._stats = defaultdict(lambda: {"requests": 0, "calls": 0, "positions": 0,
                                            "max_batch_size": 0, "cross_client_batches": 0,
@@ -126,9 +177,50 @@ class InferenceServer:
 
     @property
     def channels(self):
-        return self.requests, self.responses, self.ids, self.stopped, self.max_batch_size
+        base = self.requests, self.responses, self.ids, self.stopped, self.max_batch_size
+        return base if self.shared_slots is None else (*base, self.shared_slots)
+
+    def _get_request(self, **kwargs):
+        request = self.requests.get(**kwargs)
+        if request is None or not isinstance(request[3], int):
+            return request
+        client, request_id, key, rows, marker = request
+        if self.shared_slots is None or marker is not None or not 0 < rows <= self.shared_slots.rows:
+            raise ValueError('invalid shared inference request')
+        if client in self._shared_pending:
+            raise ValueError('shared inference client already has a request in flight')
+        features, legal, _ = self.shared_slots.views(client)
+        self._shared_pending[client] = request_id
+        return client, request_id, key, features[:rows], legal[:rows]
+
+    def _respond(self, client, request_id, key, outputs, error):
+        if self._shared_pending.get(client) == request_id:
+            if error is None and outputs is not None:
+                target = self.shared_slots.views(client)[2]
+                n = len(outputs[0])
+                target[:n, :-2] = outputs[0]
+                target[:n, -2] = outputs[1]
+                target[:n, -1] = outputs[2]
+            del self._shared_pending[client]
+            outputs = None
+        self.responses[client].put((key, request_id, outputs, error))
 
     def __enter__(self):
+        if self.cuda_process:
+            from .cuda_process import CUDAProcessExecutor
+            self._cuda_executor = CUDAProcessExecutor(self.evaluators, self._context, self.shared_slots)
+        elif 'cuda' in self._device_evaluators:
+            self._cuda_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='inference-cuda')
+            try:
+                for evaluator in self.evaluators.values():
+                    cuda = evaluator.cuda
+                    for size in sorted(cuda.prepared_board_sizes):
+                        self._cuda_executor.submit(cuda.prepare, size, cuda.settings.inference_batch_sizes,
+                                                   force=True).result()
+            except BaseException:
+                self._cuda_executor.shutdown(wait=True, cancel_futures=True)
+                self._cuda_executor = None
+                raise
         self.thread.start()
         return self
 
@@ -145,13 +237,14 @@ class InferenceServer:
             close = getattr(evaluator, "close", None)
             if close is not None:
                 close()
-        if self.error is not None and exc[0] is None:
-            raise RuntimeError(f"central inference server failed: {self.error}")
+        if self.error is not None:
+            raise RuntimeError(f"central inference server failed: {self.error}") from exc[1]
 
     def stats(self):
         result = {}
         for key, values in self._stats.items():
             result[key] = {**values, "batch_histogram": dict(values["batch_histogram"]),
+                           "transport": "shared-memory-with-queue-fallback" if self.shared_slots else "queue",
                            "mean_batch_size": values["positions"] / values["calls"] if values["calls"] else 0.0,
                            "positions_per_forward_second": values["positions"] / values["forward_seconds"]
                            if values["forward_seconds"] else 0.0}
@@ -164,6 +257,10 @@ class InferenceServer:
                     forward_time_semantics='sum of concurrent device RPC intervals; not wall time',
                     device_dispatches={d: self._model_device_calls[key][d] for d in self._device_evaluators},
                     server_overlap_dispatches=self.overlap_dispatches)
+                if self.cuda_process:
+                    result[key].update(scheduler='single-cuda-process-prefetch',
+                                       inference_queue_depth=len(self._device_evaluators),
+                                       forward_time_semantics='sum of queued RPC intervals; not wall time')
                 caches = {d: self._device_evaluators[d][key].cache.stats() for d in self._device_evaluators
                           if self._device_evaluators[d][key].cache.capacity}
                 if caches:
@@ -206,12 +303,12 @@ class InferenceServer:
                 count = len(batch)
                 result = tuple(np.asarray(value[offset:offset + count], dtype=np.float32)
                                for value in outputs)
-                self.responses[client_id].put((key, request_id, result, None))
+                self._respond(client_id, request_id, key, result, None)
                 offset += count
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
             for client_id, request_id, key, *_ in requests:
-                self.responses[client_id].put((key, request_id, None, message))
+                self._respond(client_id, request_id, key, None, message)
 
     def _serve(self):
         if self._device_evaluators:
@@ -219,7 +316,7 @@ class InferenceServer:
         started = last_report = time.monotonic()
         try:
             while not self.stopped.is_set():
-                first = self.requests.get()
+                first = self._get_request()
                 if first is None:
                     break
                 pending = [first]
@@ -234,8 +331,8 @@ class InferenceServer:
                         break
                     try:
                         remaining = deadline - time.monotonic()
-                        request = (self.requests.get(timeout=remaining) if remaining > 0
-                                   else self.requests.get_nowait())
+                        request = (self._get_request(timeout=remaining) if remaining > 0
+                                   else self._get_request(block=False))
                     except Empty:
                         break
                     if request is None:
@@ -320,7 +417,7 @@ class InferenceServer:
         def receive_requests():
             try:
                 while not self.stopped.is_set():
-                    request = self.requests.get()
+                    request = self._get_request()
                     inbox.put(('request', request))
                     if request is None:
                         return
@@ -341,7 +438,8 @@ class InferenceServer:
         receiver = threading.Thread(target=receive_requests, name='inference-requests', daemon=True)
         receiver.start()
         started = last_report = time.monotonic()
-        executor = ThreadPoolExecutor(max_workers=len(self._device_evaluators), thread_name_prefix="inference-device")
+        executor = self._cuda_executor or ThreadPoolExecutor(
+            max_workers=len(self._device_evaluators), thread_name_prefix="inference-device")
         try:
             while not self.stopped.is_set():
                 try:
@@ -363,7 +461,7 @@ class InferenceServer:
                     outputs = future.result()
                     key = batch[0][2]
                     count = sum(len(r[3]) for r in batch)
-                    if len(outputs) != 3 or any(len(a) != count for a in outputs):
+                    if not self.cuda_process and (len(outputs) != 3 or any(len(a) != count for a in outputs)):
                         raise ValueError('invalid asynchronous evaluator outputs')
                     stats = self._stats[key]
                     stats['requests'] += len(batch)
@@ -376,7 +474,9 @@ class InferenceServer:
                     offset = 0
                     for client, request, model, features, _ in batch:
                         n = len(features)
-                        self.responses[client].put((model, request, tuple(np.asarray(a[offset:offset+n], np.float32) for a in outputs), None))
+                        result = (outputs.get(client) if self.cuda_process else
+                                  tuple(np.asarray(a[offset:offset+n], np.float32) for a in outputs))
+                        self._respond(client, request, model, result, None)
                         offset += n
                     del inflight[device]
                 dispatch_wait = None
@@ -412,10 +512,17 @@ class InferenceServer:
                     batch = batches[device]
                     selected = set(selections[device])
                     pending = [r for i, r in enumerate(pending) if i not in selected]
-                    features = batch[0][3] if len(batch) == 1 else np.concatenate([r[3] for r in batch])
-                    legal = batch[0][4] if len(batch) == 1 else np.concatenate([r[4] for r in batch])
                     began = time.perf_counter()
-                    future = executor.submit(self._device_evaluators[device][identity[0]].evaluate_arrays, features, legal)
+                    if self.cuda_process:
+                        descriptors = [(client, request, key, len(features), None)
+                                       if self._shared_pending.get(client) == request else
+                                       (client, request, key, features, legal)
+                                       for client, request, key, features, legal in batch]
+                        future = executor.submit_batch(descriptors)
+                    else:
+                        features = batch[0][3] if len(batch) == 1 else np.concatenate([r[3] for r in batch])
+                        legal = batch[0][4] if len(batch) == 1 else np.concatenate([r[4] for r in batch])
+                        future = executor.submit(self._device_evaluators[device][identity[0]].evaluate_arrays, features, legal)
                     self.overlap_dispatches += bool(inflight)
                     inflight[device] = (future, batch, began)
                     future.add_done_callback(lambda _: inbox.put(('ready', None)))
