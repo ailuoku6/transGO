@@ -123,7 +123,9 @@ def _load_evaluation_models(raw, candidate_path, baseline_path, requested_device
     """Load and validate both networks once in the parent process."""
     config = from_dict(raw)
     requested = config.device if requested_device is None else str(requested_device)
-    options = evaluator_options or {}
+    options = dict(evaluator_options or {})
+    if options.get("backend", "torch") == "torch":
+        options.setdefault("cuda_config", config.cuda)
     device = select_inference_device(requested, options.get("backend", "torch"))
     candidate, candidate_config, _ = load_checkpoint(candidate_path, device, selfplay_only=True)
     baseline, baseline_config, _ = load_checkpoint(baseline_path, device, selfplay_only=True)
@@ -153,6 +155,8 @@ def _load_evaluation_models(raw, candidate_path, baseline_path, requested_device
 
 def _init_evaluation_worker(raw, channels, cancelled=None):
     global _EVAL_STATE
+    import torch
+    torch.set_num_threads(1)
     candidate, baseline = worker_evaluators(channels, ("candidate", "baseline"), cancelled)
     _EVAL_STATE = (from_dict(raw), candidate, baseline)
 

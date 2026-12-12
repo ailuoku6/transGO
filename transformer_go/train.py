@@ -120,10 +120,19 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
             rng.bit_generator.state = json.loads(resume["numpy_rng"])
         torch.set_rng_state(resume["torch_rng"])
     model.train()
+    batches = None
     if config.train.backend == "mlx":
         from .mlx_train import MLXLearner
         learner = MLXLearner(model, config, resume.get("optimizer") if resume else None)
         optimizer = learner
+    elif device.type == "cuda":
+        from .cuda_runtime import CUDALearner, CUDABatches
+        if resume is not None and resume.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state(resume["cuda_rng"], device)
+        learner = CUDALearner(model, config, resume.get("optimizer") if resume else None,
+                              resume.get("training_state") if resume else None)
+        optimizer = learner
+        batches = CUDABatches(replay, rng, config.train.batch_size, steps, device, config.cuda.prefetch)
     else:
         optimizer = torch.optim.AdamW(model.parameters(), lr=config.train.lr, weight_decay=config.train.weight_decay)
         if resume is not None and resume.get("optimizer") is not None:
@@ -135,7 +144,8 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
     try:
         for step in range(start+1, start+steps+1):
             step_started = time.perf_counter()
-            batch = augment(replay.sample(rng, config.train.batch_size), rng, copy=False)
+            batch = (next(batches) if batches is not None else
+                     augment(replay.sample(rng, config.train.batch_size), rng, copy=False))
             if learner is not None:
                 metrics = learner.step(batch)
             else:
@@ -155,12 +165,18 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
                            training_backend=config.train.backend,
                            step_seconds=time.perf_counter() - step_started,
                            replay_load_seconds=replay_load_seconds, replay_bytes=replay.nbytes)
+            if learner is not None and hasattr(learner, "execution"):
+                metrics["cuda_execution"] = learner.execution
             log.record(metrics)
             if step == start+1 or step % 10 == 0 or step == start+steps:
                 report(metrics)
         if learner is not None:
             learner.sync_model()
-        save_checkpoint(output, model, config, start+steps, optimizer, rng)
+        # Join the producer before serializing sampling RNG state.
+        if batches is not None:
+            batches.close()
+        training_state = learner.training_state() if hasattr(learner, "training_state") else None
+        save_checkpoint(output, model, config, start+steps, optimizer, rng, training_state=training_state)
         metrics["summary"] = log.finish(metrics, {
             "policy": 1.0, "value": 1.0, "score": config.train.score_weight,
             "ownership": config.train.ownership_weight, "moves": config.train.moves_weight,
@@ -174,6 +190,8 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
         report(metrics["summary"])
     finally:
         log.close()
+        if batches is not None:
+            batches.close()
         if learner is not None:
             learner.close()
     return metrics

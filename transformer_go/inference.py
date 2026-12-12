@@ -98,6 +98,7 @@ class InferenceServer:
             raise ValueError("inference workers must be a positive integer")
         self.evaluators = evaluators
         self.workers, self.max_batch_size = workers, max_batch_size
+        self.cuda_batching = any(getattr(e, "cuda", None) is not None for e in evaluators.values())
         self._device_evaluators = {}
         views = {key: evaluator.device_evaluators() if hasattr(evaluator, 'device_evaluators') else None
                  for key, evaluator in evaluators.items()}
@@ -168,6 +169,13 @@ class InferenceServer:
                 if caches:
                     result[key]['device_caches'] = caches
             coreml = getattr(self.evaluators[key], "coreml", None)
+            cuda = getattr(self.evaluators[key], "cuda", None)
+            if cuda is not None:
+                result[key]["cuda"] = {"hardware": cuda.hardware,
+                                       "precision": cuda.settings.inference_precision,
+                                       "compile": cuda.settings.compile_inference,
+                                       "batch_sizes": cuda.settings.inference_batch_sizes,
+                                       "prepare_seconds": cuda.prepare_seconds}
             if coreml is not None:
                 result[key]["coreml"] = coreml.stats()
             cache = getattr(self.evaluators[key], "cache", None)
@@ -215,10 +223,15 @@ class InferenceServer:
                 if first is None:
                     break
                 pending = [first]
+                rows = Counter({(first[2], first[3].shape[1:]): len(first[3])})
                 deadline = time.monotonic() + self.max_wait
                 # Bound collection by the number of clients, not total rows:
                 # a full single-client batch should still drain peers fairly.
                 while len(pending) < self.workers:
+                    # Fast CUDA batches should not pay the entire collection
+                    # window once a compatible batch is already full.
+                    if self.cuda_batching and max(rows.values()) >= self.max_batch_size:
+                        break
                     try:
                         remaining = deadline - time.monotonic()
                         request = (self.requests.get(timeout=remaining) if remaining > 0
@@ -228,6 +241,7 @@ class InferenceServer:
                     if request is None:
                         break
                     pending.append(request)
+                    rows[(request[2], request[3].shape[1:])] += len(request[3])
                 groups = defaultdict(list)
                 for request in pending:
                     _, _, key, features, legal = request

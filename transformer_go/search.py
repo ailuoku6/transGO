@@ -10,7 +10,7 @@ class Evaluator:
 
     def __init__(self, model, device, *, backend="torch", coreml_batch_size=16,
                  coreml_cache_dir="runs/coreml", coreml_layout="auto", coreml_batching="adaptive",
-                 inference_cache_size=0, coreml_execution="dual"):
+                 inference_cache_size=0, coreml_execution="dual", cuda_config=None):
         if coreml_execution not in ("dual", "ane"):
             raise ValueError("coreml_execution must be dual or ane")
         if backend not in ("torch", "coreml"):
@@ -18,6 +18,10 @@ class Evaluator:
         self.model, self.device = model, device
         self.backend = backend
         self.coreml = None
+        self.cuda = None
+        if backend == "torch" and torch.device(device).type == "cuda":
+            from .cuda_runtime import CUDAInference
+            self.cuda = CUDAInference(model, device, cuda_config)
         if backend == "coreml":
             from .coreml import CoreMLBackend
             if coreml_batching not in ("fixed", "adaptive"):
@@ -35,6 +39,8 @@ class Evaluator:
         self.cache = InferenceCache(inference_cache_size)
 
     def close(self):
+        if self.cuda is not None:
+            self.cuda.close()
         if self.coreml is not None:
             self.coreml.close()
 
@@ -60,6 +66,8 @@ class Evaluator:
         """Compile before starting workers with bounded RPC request timeouts."""
         if self.coreml is not None:
             self.coreml.prepare(board_size)
+        if self.cuda is not None:
+            self.cuda.prepare(board_size, self.cuda.settings.inference_batch_sizes)
 
     @torch.inference_mode()
     def predict(self, boards):
@@ -72,7 +80,13 @@ class Evaluator:
             self.model.eval()
             features = torch.from_numpy(features).to(self.device)
             mask = torch.from_numpy(legal).to(self.device, dtype=torch.bool)
-            outputs = self.model(features, mask)
+            if self.cuda is not None:
+                from .cuda_runtime import autocast_context
+                with autocast_context(self.cuda.dtype):
+                    outputs = self.model(features, mask)
+                outputs = {key: value.float() for key, value in outputs.items()}
+            else:
+                outputs = self.model(features, mask)
         else:
             predict = (getattr(self.coreml, "predict_search", self.coreml.predict)
                        if search_only else self.coreml.predict)
@@ -106,6 +120,11 @@ class Evaluator:
         return self._evaluate_arrays(features, legal)
 
     def _evaluate_arrays(self, features, legal):
+        if self.cuda is not None:
+            result = self.cuda.evaluate(features, legal)
+            self.calls += 1
+            self.positions += len(features)
+            return result
         outputs, policies, wdl, values = self.predict_arrays(features, legal, search_only=True)
         scores = outputs["score_mean"]
         return (policies.cpu().numpy().astype(np.float32, copy=False),

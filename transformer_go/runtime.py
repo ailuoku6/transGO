@@ -38,6 +38,11 @@ def synchronize(device: torch.device):
 
 def device_report() -> dict:
     from .coreml import coreml_report
-    return {"torch": torch.__version__, "mps_built": torch.backends.mps.is_built(),
+    report = {"torch": torch.__version__, "mps_built": torch.backends.mps.is_built(),
             "mps_available": torch.backends.mps.is_available(), "cuda_available": torch.cuda.is_available(),
             "selected": str(select_device()), "coreml": coreml_report()}
+    if torch.cuda.is_available():
+        from .cuda_runtime import cuda_hardware
+        report["cuda_devices"] = [cuda_hardware(torch.device("cuda", index))
+                                  for index in range(torch.cuda.device_count())]
+    return report

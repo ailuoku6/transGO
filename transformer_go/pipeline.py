@@ -59,7 +59,9 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
     if selfplay_games * MAX_ATTEMPTS_PER_GAME > SELFPLAY_SEED_ITERATION_STRIDE - SELFPLAY_SEED_OFFSET:
         raise ValueError("too many self-play games for non-overlapping iteration seeds")
     validate_training_backend(config)
-    options = evaluator_options or {}
+    options = dict(evaluator_options or {})
+    if options.get("backend", "torch") == "torch":
+        options.setdefault("cuda_config", config.cuda)
     inference_device = select_inference_device(str(device), options.get("backend", "torch"))
     if not isinstance(selfplay_workers, int) or isinstance(selfplay_workers, bool) or selfplay_workers < 1:
         raise ValueError("selfplay_workers must be a positive integer")
@@ -99,7 +101,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                               report=selfplay_report, device=device,
                               inference_batch_size=inference_batch_size,
                               inference_wait_ms=inference_wait_ms, selfplay_policy=selfplay_policy,
-                              evaluator_options=evaluator_options)
+                              evaluator_options=options)
         else:
             with Evaluator(model.to(inference_device), inference_device, **options) as actor:
                 actor.prepare(config.board_size)
@@ -134,7 +136,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                 score_utility=score_utility,
                 required_candidate_win_prop=promote_threshold, seed=eval_seed,
                 device=device, inference_batch_size=inference_batch_size,
-                inference_wait_ms=inference_wait_ms, evaluator_options=evaluator_options, **eval_recording)
+                inference_wait_ms=inference_wait_ms, evaluator_options=options, **eval_recording)
         else:
             baseline, _, _ = load_checkpoint(best_path, inference_device)
             with Evaluator(model.to(inference_device), inference_device, **options) as candidate_evaluator, \

@@ -13,10 +13,22 @@ class Block(nn.Module):
         self.norm2 = nn.LayerNorm(width)
         self.up = nn.Linear(width, width * 8)
         self.down = nn.Linear(width * 4, width)
+        self.use_sdpa = False
 
     def forward(self, x, mask=None):
         h = self.norm1(x)
-        x = x + self.attention(h, h, h, attn_mask=mask, need_weights=False)[0]
+        if self.use_sdpa:
+            batch, tokens, width = h.shape
+            heads = self.attention.num_heads
+            qkv = F.linear(h, self.attention.in_proj_weight, self.attention.in_proj_bias)
+            q, k, v = qkv.reshape(batch, tokens, 3, heads, width // heads).permute(2, 0, 3, 1, 4).unbind(0)
+            # MHA True means blocked; SDPA True means allowed. Pass stays isolated.
+            allowed = None if mask is None else ~mask
+            attended = F.scaled_dot_product_attention(q, k, v, attn_mask=allowed, dropout_p=0.0)
+            attended = attended.transpose(1, 2).reshape(batch, tokens, width)
+            x = x + self.attention.out_proj(attended)
+        else:
+            x = x + self.attention(h, h, h, attn_mask=mask, need_weights=False)[0]
         a, b = self.up(self.norm2(x)).chunk(2, dim=-1)
         return x + self.down(F.silu(a) * b)
 
@@ -79,7 +91,9 @@ class PolicyValueNet(nn.Module):
             raise ValueError("expected [batch,21,N,N]")
         coords, local_mask = self._geometry(features)
         x = self.stem(features).flatten(2).transpose(1, 2) + self.position(coords)
-        x = torch.cat([x, self.pass_token.expand(b, -1, -1)], dim=1)
+        # Keep CUDA AMP activations in reduced precision across the concatenation.
+        token = self.pass_token.to(x.dtype) if self.blocks[0].use_sdpa else self.pass_token
+        x = torch.cat([x, token.expand(b, -1, -1)], dim=1)
         for i, block in enumerate(self.blocks):
             x = block(x, None if (i+1) % self.config.global_every == 0 else local_mask)
         x = self.norm(x)

@@ -26,6 +26,9 @@ def evaluator_options(args):
         raise ValueError("inference_cache_size must be nonnegative")
     options = {"inference_cache_size": cache_size} if cache_size else {}
     if args.inference_backend == "torch":
+        if getattr(args, "config", None):
+            # No CUDA import/initialization on CPU, MPS or Core ML.
+            options["cuda_config"] = load_config(args.config).cuda
         return options
     return {**options, "backend": args.inference_backend, "coreml_batch_size": args.coreml_batch_size,
             "coreml_cache_dir": args.coreml_cache_dir,

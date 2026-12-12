@@ -36,6 +36,10 @@ transformer-go doctor
 
 `doctor` 应显示 `mps_available: true`、`selected: mps`。某些执行沙箱不允许枚举 GPU，会显示 CPU；在 macOS 普通终端运行可以区分设备权限问题。程序没有默认启用 MPS CPU 算子回退，防止掩盖不支持的算子。
 
+## Linux NVIDIA CUDA 高吞吐路径
+
+RTX 3090／4090／5090 可使用 CUDA 专用配置、BF16、SDPA、融合 AdamW、编译与预取，以及集中推理批量分档。安装、续训、硬件测试及自动调优命令见 [CUDA 使用说明](docs/CUDA.md)。三种卡的配置是起测值，当前没有 NVIDIA 实测吞吐或长期棋力结论；自动调优保留原训练 batch 和预算。
+
 ## Mac NPU / Neural Engine 推理
 
 Apple Silicon、macOS 13+ 可安装可选依赖，在现有推理命令后添加 `--inference-backend coreml`：

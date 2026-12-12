@@ -73,6 +73,37 @@ class TrainConfig:
 
 
 @dataclass
+class CUDAConfig:
+    """Execution settings; excluded from learning-protocol compatibility."""
+    train_precision: str = "bf16"
+    inference_precision: str = "bf16"
+    tf32: bool = True
+    compile_train: bool = True
+    compile_inference: bool = True
+    train_compile_mode: str = "default"
+    inference_compile_mode: str = "default"
+    fused_adamw: bool = True
+    prefetch: bool = True
+    sdpa: bool = True
+    inference_batch_sizes: list[int] = field(default_factory=lambda: [1, 8, 16, 32, 64, 128, 256, 512])
+
+    def __post_init__(self):
+        for precision in (self.train_precision, self.inference_precision):
+            if precision not in ("fp32", "bf16", "fp16"):
+                raise ValueError("CUDA precision must be fp32, bf16 or fp16")
+        for mode in (self.train_compile_mode, self.inference_compile_mode):
+            if mode not in ("default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"):
+                raise ValueError("invalid CUDA compile_mode")
+        for name in ("tf32", "compile_train", "compile_inference", "fused_adamw", "prefetch", "sdpa"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"cuda.{name} must be boolean")
+        if (not self.inference_batch_sizes or
+                any(type(n) is not int or n < 1 for n in self.inference_batch_sizes) or
+                self.inference_batch_sizes != sorted(set(self.inference_batch_sizes))):
+            raise ValueError("CUDA inference_batch_sizes must be positive, sorted and unique")
+
+
+@dataclass
 class Config:
     board_size: int = 9
     komi: float = 7.5
@@ -85,6 +116,7 @@ class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    cuda: CUDAConfig = field(default_factory=CUDAConfig)
 
     def __post_init__(self):
         if not 2 <= self.board_size <= 19:
@@ -98,7 +130,7 @@ class Config:
 
 def from_dict(raw: dict) -> Config:
     raw = dict(raw)
-    for key, cls in (("model", ModelConfig), ("search", SearchConfig), ("train", TrainConfig)):
+    for key, cls in (("model", ModelConfig), ("search", SearchConfig), ("train", TrainConfig), ("cuda", CUDAConfig)):
         raw[key] = cls(**raw.get(key, {}))
     return Config(**raw)
 
@@ -108,8 +140,11 @@ def load_config(path: str | Path) -> Config:
 
 
 def training_configs_match(saved: Config, requested: Config) -> bool:
-    """Permit backend switches without weakening any learning/rules checks."""
+    """Permit execution/device switches; keep learning, model and rules strict."""
     left, right = saved.to_dict(), requested.to_dict()
     left["train"].pop("backend")
     right["train"].pop("backend")
+    for raw in (left, right):
+        raw.pop("device")
+        raw.pop("cuda")
     return left == right

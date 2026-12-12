@@ -24,7 +24,9 @@ def _load_actor(raw, checkpoint, requested_device=None, evaluator_options=None):
     config = from_dict(raw)
     seed_all(config.seed)
     requested = config.device if requested_device is None else str(requested_device)
-    options = evaluator_options or {}
+    options = dict(evaluator_options or {})
+    if options.get("backend", "torch") == "torch":
+        options.setdefault("cuda_config", config.cuda)
     device = select_inference_device(requested, options.get("backend", "torch"))
     if checkpoint:
         model, config, _ = load_checkpoint(checkpoint, device, selfplay_only=True)
@@ -43,6 +45,8 @@ def _load_actor(raw, checkpoint, requested_device=None, evaluator_options=None):
 
 def _init_actor(raw, channels, version):
     global _ACTOR_STATE
+    import torch
+    torch.set_num_threads(1)
     _ACTOR_STATE = (from_dict(raw), worker_evaluators(channels, ("selfplay",))[0], version)
 
 

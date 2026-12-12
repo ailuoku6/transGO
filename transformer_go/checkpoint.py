@@ -16,7 +16,7 @@ def require_selfplay_origin(payload):
         raise ValueError("checkpoint has no verified random-init selfplay origin; start a fresh Zero run")
 
 
-def save_checkpoint(path, model, config, step=0, optimizer=None, rng=None):
+def save_checkpoint(path, model, config, step=0, optimizer=None, rng=None, *, training_state=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema_version": 1, "config": config.to_dict(), "step": step,
@@ -25,10 +25,19 @@ def save_checkpoint(path, model, config, step=0, optimizer=None, rng=None):
                             "engine": "0.1.0", "feature_schema": 1},
                "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
                "torch_rng": torch.get_rng_state(),
-               "optimizer": optimizer.state_dict() if optimizer else None,
+               "optimizer": (optimizer.state_dict() if optimizer and
+                             next(model.parameters()).device.type != "cuda" else None),
                "numpy_rng": json.dumps(rng.bit_generator.state) if rng else None}
     if config.train.backend == "mlx" and optimizer is not None:
         payload["software"]["mlx"] = version("mlx")
+    if optimizer is not None and next(model.parameters()).device.type == "cuda":
+        from .cuda_runtime import portable_optimizer_state
+        payload["optimizer"] = portable_optimizer_state(optimizer)
+    if training_state is not None:
+        payload["training_state"] = training_state
+    device = next(model.parameters()).device
+    if device.type == "cuda":
+        payload["cuda_rng"] = torch.cuda.get_rng_state(device)
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, temporary)
     temporary.replace(path)
