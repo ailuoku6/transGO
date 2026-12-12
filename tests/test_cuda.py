@@ -62,6 +62,8 @@ def test_runtime_switches_preserve_learning_protocol_validation():
                                    {"prefetch": "true"}, {"inference_batch_sizes": []},
                                    {"inference_batch_sizes": [16, 8]},
                                    {"inference_batch_sizes": [True]},
+                                   {"evaluation_zero_wait_max_games": -1},
+                                   {"evaluation_zero_wait_max_games": True},
                                    {"inference_fused_ffn_layers": [-1]},
                                    {"inference_fused_ffn_layers": [2, 1]},
                                    {"inference_fused_ffn_layers": [1, 1]},
@@ -73,6 +75,31 @@ def test_cuda_settings_reject_invalid_runtime_contract(values):
 
 HARDWARE = os.environ.get("TRANSFORMER_GO_TEST_CUDA") == "1" and torch.cuda.is_available()
 cuda_only = pytest.mark.skipif(not HARDWARE, reason="set TRANSFORMER_GO_TEST_CUDA=1 on NVIDIA hardware")
+
+
+@cuda_only
+def test_cuda_evaluation_switches_to_zero_wait_once_at_tail(tmp_path):
+    from transformer_go.checkpoint import save_checkpoint
+    from transformer_go.evaluate import evaluate_parallel
+
+    config = load_config("configs/smoke.yaml")
+    config.cuda.compile_inference = False
+    config.cuda.shared_memory = config.cuda.fused_inference = True
+    config.cuda.async_inference = config.cuda.process_inference = True
+    config.cuda.inference_batch_sizes = [1, 4, 8]
+    config.cuda.evaluation_zero_wait_max_games = 2
+    checkpoint = tmp_path / "model.pt"
+    save_checkpoint(checkpoint, PolicyValueNet(config.model), config)
+    events = []
+    result = evaluate_parallel(config, checkpoint, checkpoint, games=6, workers=2,
+                               device="cuda:0", max_moves=4, report=events.append,
+                               inference_batch_size=8, inference_wait_ms=2)
+    switches = [event for event in events if event["event"] == "evaluation_tail_batching"]
+    assert len(switches) == 1
+    assert 1 <= switches[0]["pending_games"] <= 2
+    assert switches[0]["inference_wait_ms"] == 0.0
+    assert any(event["event"] == "evaluation_game" for event in events[:events.index(switches[0])])
+    assert result["played"] == 6
 
 
 def replay_arrays(size=3, count=12):

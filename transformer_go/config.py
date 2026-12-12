@@ -92,6 +92,7 @@ class CUDAConfig:
     inference_queue_depth: int = 1
     inference_batch_sizes: list[int] = field(default_factory=lambda: [1, 8, 16, 32, 64, 128, 256, 512])
     inference_fused_ffn_layers: list[int] = field(default_factory=list)
+    evaluation_zero_wait_max_games: int = 0
 
     def __post_init__(self):
         for precision in (self.train_precision, self.inference_precision):
@@ -106,6 +107,8 @@ class CUDAConfig:
                 raise ValueError(f"cuda.{name} must be boolean")
         if type(self.inference_queue_depth) is not int or not 1 <= self.inference_queue_depth <= 4:
             raise ValueError('CUDA inference_queue_depth must be an integer from 1 to 4')
+        if type(self.evaluation_zero_wait_max_games) is not int or self.evaluation_zero_wait_max_games < 0:
+            raise ValueError("CUDA evaluation_zero_wait_max_games must be a nonnegative integer")
         if (not self.inference_batch_sizes or
                 any(type(n) is not int or n < 1 for n in self.inference_batch_sizes) or
                 self.inference_batch_sizes != sorted(set(self.inference_batch_sizes))):

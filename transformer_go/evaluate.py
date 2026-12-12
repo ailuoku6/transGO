@@ -381,6 +381,13 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
                 submit_next()
 
             while pending:
+                # Once every game is submitted, this count can only decrease.
+                # Count unfinished futures, including games blocked on inference.
+                if (server.cuda_process and server.max_wait > 0 and next_submit == games
+                        and len(pending) <= config.cuda.evaluation_zero_wait_max_games):
+                    server.max_wait = 0.0
+                    report({"event": "evaluation_tail_batching", "pending_games": len(pending),
+                            "inference_wait_ms": 0.0})
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in sorted(done, key=lambda item: pending[item]):
                     index = pending.pop(future)
