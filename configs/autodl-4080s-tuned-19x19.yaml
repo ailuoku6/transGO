@@ -1,3 +1,5 @@
+# Measured on AutoDL RTX 4080 SUPER 32GB, PyTorch 2.12.1+cu130.
+# Execution choices preserve transfer-19x19's established learning protocol.
 board_size: 19
 komi: 7.5
 rules: chinese-area-psk
@@ -46,15 +48,10 @@ cuda:
   fused_adamw: true
   prefetch: true
   sdpa: true
-  inference_batch_sizes:
-  - 1
-  - 8
-  - 16
-  - 32
-  - 64
-  - 128
   shared_memory: true
   fused_inference: true
   async_inference: true
   process_inference: true
   inference_queue_depth: 4
+  inference_batch_sizes: [1, 8, 16, 32, 64, 128]
+  inference_fused_ffn_layers: [1, 2, 3, 4, 5, 6, 7]

@@ -54,12 +54,18 @@ def test_runtime_switches_preserve_learning_protocol_validation():
     old = saved.to_dict()
     old.pop("cuda")
     assert from_dict(old).cuda == CUDAConfig()
+    requested.cuda.inference_fused_ffn_layers = list(range(1, requested.model.layers))
+    assert training_configs_match(saved, requested)
 
 
 @pytest.mark.parametrize("values", [{"train_precision": "fp8"}, {"train_compile_mode": "typo"},
                                    {"prefetch": "true"}, {"inference_batch_sizes": []},
                                    {"inference_batch_sizes": [16, 8]},
-                                   {"inference_batch_sizes": [True]}])
+                                   {"inference_batch_sizes": [True]},
+                                   {"inference_fused_ffn_layers": [-1]},
+                                   {"inference_fused_ffn_layers": [2, 1]},
+                                   {"inference_fused_ffn_layers": [1, 1]},
+                                   {"inference_fused_ffn_layers": [True]}])
 def test_cuda_settings_reject_invalid_runtime_contract(values):
     with pytest.raises(ValueError):
         CUDAConfig(**values)

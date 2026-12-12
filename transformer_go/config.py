@@ -91,6 +91,7 @@ class CUDAConfig:
     process_inference: bool = False
     inference_queue_depth: int = 1
     inference_batch_sizes: list[int] = field(default_factory=lambda: [1, 8, 16, 32, 64, 128, 256, 512])
+    inference_fused_ffn_layers: list[int] = field(default_factory=list)
 
     def __post_init__(self):
         for precision in (self.train_precision, self.inference_precision):
@@ -109,6 +110,9 @@ class CUDAConfig:
                 any(type(n) is not int or n < 1 for n in self.inference_batch_sizes) or
                 self.inference_batch_sizes != sorted(set(self.inference_batch_sizes))):
             raise ValueError("CUDA inference_batch_sizes must be positive, sorted and unique")
+        if (any(type(index) is not int or index < 0 for index in self.inference_fused_ffn_layers) or
+                self.inference_fused_ffn_layers != sorted(set(self.inference_fused_ffn_layers))):
+            raise ValueError("CUDA inference_fused_ffn_layers must be nonnegative, sorted and unique")
 
 
 @dataclass

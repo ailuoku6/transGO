@@ -234,6 +234,11 @@ class CUDAInference:
             raise ValueError('thread-based asynchronous CUDA inference requires default or max-autotune-no-cudagraphs; enable process_inference for CUDA Graph capture')
         self.hardware = configure_cuda(model, self.device, self.settings)
         self.dtype = precision_dtype(self.settings.inference_precision, self.device)
+        if self.settings.inference_fused_ffn_layers:
+            if self.dtype != torch.float16:
+                raise ValueError("CUDA fused FFN inference requires fp16 precision")
+            from .cuda_ffn import install_fused_ffn
+            install_fused_ffn(model, self.settings.inference_fused_ffn_layers)
         self.runners = {}
         self.input_buffers = {}
         self.legal_buffers = {}
