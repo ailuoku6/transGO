@@ -102,3 +102,46 @@ def test_selfplay_resume_validates_provenance_and_keeps_prior_resumed_shards(tmp
     save('later.npz', {**meta, 'seed': first + 1000 + resume.MAX_ATTEMPTS_PER_GAME, 'min_moves': 0})
     with pytest.raises(ValueError, match='metadata differs'):
         resume.prepare_selfplay_reuse(tmp_path, config, args)
+
+
+@pytest.mark.parametrize("already_copied", [False, True])
+def test_recover_trained_round_with_no_match_then_resume_scheduled_eval(tmp_path, already_copied):
+    import csv
+    from types import SimpleNamespace
+    import torch
+    from transformer_go.pipeline import run_pipeline
+    from transformer_go.checkpoint import model_version
+
+    config = load_config("configs/smoke.yaml")
+    config.device = "cpu"
+    args = SimpleNamespace(eval_every=2, eval_games=2, selfplay_workers=2, eval_workers=2,
+                           games=1, steps=1, batch_size=8, wait_ms=0, min_moves=0,
+                           score_utility=.05, required_candidate_win_prop=0)
+    run_pipeline(config, torch.device("cpu"), tmp_path, selfplay_games=1, train_steps=1,
+                 eval_every=2, eval_games=2, report=lambda _: None)
+    first = tmp_path / "iteration-0001.json"
+    first.unlink()
+    base = model_version(tmp_path / "best.pt")
+    if not already_copied:
+        # Interrupted between training summary creation and publication of the learner.
+        resume.atomic_copy(tmp_path / "best.pt", tmp_path / "learner.pt")
+        (tmp_path / "training-loss.csv").unlink()
+    resume.recover_pending(tmp_path, config, args)
+    skipped = json.loads(first.read_text())
+    assert skipped["evaluation"] is None and skipped["evaluation_status"] == "skipped"
+    assert not skipped["promoted"] and skipped["best_sha256"] == base
+    assert model_version(tmp_path / "learner.pt") == skipped["candidate_sha256"]
+    assert not (tmp_path / "evaluation").exists()
+    with (tmp_path / "training-loss.csv").open() as stream:
+        assert len(list(csv.DictReader(stream))) == 1
+    if already_copied:
+        # A scheduled match interrupted before its first counted SGF starts from an empty prefix.
+        run_pipeline(config, torch.device("cpu"), tmp_path, selfplay_games=1, train_steps=1,
+                     eval_every=3, eval_games=2, report=lambda _: None)
+        second = tmp_path / "iteration-0002.json"
+        second.unlink()
+        resume.recover_pending(tmp_path, config, args)
+        evaluated = json.loads(second.read_text())
+        assert evaluated["evaluation_status"] == "completed" and evaluated["promoted"]
+        assert evaluated["evaluation"]["played"] > 0
+        assert evaluated["training"]["end_step"] == 2

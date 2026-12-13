@@ -397,3 +397,41 @@ def test_parallel_evaluation_refills_workers_as_games_finish(monkeypatch):
     assert len(submissions) == 4
     assert first_was_running_at_refill == [True]
     assert result["play_settings"]["scheduler"] == "spawn-process-work-queue"
+
+
+def test_cli_eval_every_uses_absolute_iteration_across_restarts(tmp_path, monkeypatch):
+    config = load_config("configs/smoke.yaml")
+    config.device = "cpu"
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump(config.to_dict()))
+    root = tmp_path / "run"
+    args = ["transformer-go", "loop", "--config", str(cfg_path), "--output", str(root),
+            "--iterations", "1", "--games", "1", "--steps", "1", "--eval-games", "2",
+            "--required-candidate-win-prop", "0", "--eval-every", "2"]
+    monkeypatch.setattr(sys, "argv", args)
+    for i in (1, 2, 3):
+        main()
+        record = json.loads((root / f"iteration-{i:04d}.json").read_text())
+        assert record["training"]["end_step"] == i
+        assert record["eval_every"] == 2
+        assert record["candidate_sha256"] == pipeline.model_version(root / "learner.pt")
+        if i == 2:
+            assert record["evaluation_status"] == "completed" and record["promoted"]
+            assert record["evaluation"]["played"] > 0
+            assert record["best_sha256"] == record["candidate_sha256"]
+        else:
+            assert record["evaluation_status"] == "skipped" and not record["promoted"]
+            assert record["evaluation"] is None and record["eval_seed"] is None
+            assert record["phase_seconds"]["evaluation"] == 0
+            assert record["best_sha256"] == record["baseline_sha256"]
+            assert not (root / "evaluation" / f"iteration-{i:04d}").exists()
+    assert len(list((root / "replay").glob("*.npz"))) == 3
+
+
+@pytest.mark.parametrize("interval", [0, -1, True, 1.5])
+def test_invalid_eval_every_fails_before_writing(tmp_path, interval):
+    root = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="eval_every"):
+        pipeline.run_pipeline(load_config("configs/smoke.yaml"), torch.device("cpu"), root,
+                              eval_every=interval)
+    assert not root.exists()

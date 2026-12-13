@@ -20,9 +20,10 @@ from transformer_go import actors
 from transformer_go.checkpoint import load_checkpoint, model_version
 from transformer_go.config import load_config, training_configs_match
 from transformer_go.exploration import exploration_settings
-from transformer_go.gating import GATEKEEPER_PROTOCOL
+from transformer_go.gating import GATEKEEPER_PROTOCOL, validate_gating_options
 from transformer_go.pipeline import atomic_copy, run_pipeline, should_promote
-from transformer_go.pipeline import selfplay_iteration_seed
+from transformer_go.pipeline import selfplay_iteration_seed, validate_eval_every, write_iteration_record
+from transformer_go.training_metrics import append_loss_history
 from transformer_go.selfplay import MAX_ATTEMPTS_PER_GAME
 from transformer_go.runtime import seed_all
 from transformer_go.sgf import parse
@@ -163,40 +164,16 @@ def report(event):
         event['selfplay_recovery'] = {'reused_games': len(_SELFPLAY_REUSE['paths']),
                                      'manifest': _SELFPLAY_REUSE['manifest'],
                                      'timing_scope': 'selfplay and iteration times measure only the resumed remainder'}
-        target = Path(_SELFPLAY_REUSE['manifest']).parent / f"iteration-{event['iteration']:04d}.json"
-        temporary = target.with_suffix('.json.tmp')
-        temporary.write_text(json.dumps(event, indent=2, allow_nan=False))
-        temporary.replace(target)
+        write_iteration_record(Path(_SELFPLAY_REUSE['manifest']).parent, event)
     print(json.dumps(event, allow_nan=False), flush=True)
 
 
-def recover_pending(root, config, args):
-    index = max((int(p.stem.split("-")[1]) for p in root.glob("iteration-*.json")), default=0) + 1
-    candidate, best, learner = (root / f"candidate-{index:04d}.pt", root / "best.pt", root / "learner.pt")
-    if not candidate.exists():
-        return
-    if model_version(candidate) != model_version(learner):
-        raise ValueError("pending candidate differs from learner; inspect before resuming")
-    summaries = list((root / "training" / f"iteration-{index:04d}").glob("*/summary.json"))
-    summaries = [json.loads(p.read_text()) for p in summaries]
-    summaries = [s for s in summaries if s.get("status") == "completed"]
-    if len(summaries) != 1:
-        raise ValueError("expected exactly one completed pending training summary")
-    training = summaries[0]
-    if training["steps"] != args.steps:
-        raise ValueError("pending candidate training step budget differs")
-    _, saved, payload = load_checkpoint(learner, torch.device("cpu"), selfplay_only=True)
-    if not training_configs_match(saved, config) or payload["step"] != training["end_step"]:
-        raise ValueError("pending training metadata/checkpoint mismatch")
-    seed = config.seed + index * 100000 + 50000
-    baseline_sha, candidate_sha = model_version(best), model_version(candidate)
-    candidate_name = f"{candidate.name} sha256={candidate_sha}"
-    baseline_name = f"best.pt sha256={baseline_sha}"
-    matches = list((root / "evaluation" / f"iteration-{index:04d}").glob("match-*"))
+def recoverable_prefix(directory, config, args, seed, candidate_name, baseline_name):
+    matches = list(directory.glob("match-*"))
     matches = [(p, read_prefix(p)) for p in matches]
     matches = [(p, games) for p, games in matches if games]
     if not matches:
-        raise ValueError("pending candidate has no recoverable evaluation prefix")
+        return None, {}
     prefix, games = max(matches, key=lambda item: len(item[1]))
     schedule = evaluation._evaluation_schedule(args.eval_games, seed)
     if list(games) != schedule[:len(games)]:
@@ -211,47 +188,84 @@ def recover_pending(root, config, args):
                 or settings["komi"] != config.komi or settings["rules"] != config.rules
                 or settings["max_moves"] != 1600):
             raise ValueError("saved evaluation model/protocol differs")
-    report({"event": "resume_pending_evaluation", "iteration": index,
-            "reused_games": len(games), "prefix": str(prefix), "training_step": payload["step"]})
-    os.environ["TRANSFORMER_GO_RESUME_PREFIX"] = str(prefix.resolve())
-    evaluation._evaluation_game_task = cached_or_real_game
-    evaluation._EvaluationRecorder = PreservingRecorder
-    started = time.perf_counter()
-    try:
-        result = evaluation.evaluate_parallel(
-            config, candidate, best, args.eval_games, args.eval_workers, report,
-            required_candidate_win_prop=args.required_candidate_win_prop,
-            score_utility=args.score_utility, seed=seed,
-            device=torch.device(config.device), inference_batch_size=args.batch_size,
-            inference_wait_ms=args.wait_ms, evaluator_options={"cuda_config": config.cuda},
-            sgf_dir=root / "evaluation" / f"iteration-{index:04d}",
-            candidate_name=candidate_name, baseline_name=baseline_name)
-    finally:
-        evaluation._evaluation_game_task = _REAL_GAME
-        evaluation._EvaluationRecorder = _REAL_RECORDER
-    elapsed = time.perf_counter() - started
-    promoted = should_promote(result, args.required_candidate_win_prop)
+    return prefix, games
+
+
+def recover_pending(root, config, args):
+    index = max((int(p.stem.split("-")[1]) for p in root.glob("iteration-*.json")), default=0) + 1
+    candidate, best, learner = (root / f"candidate-{index:04d}.pt", root / "best.pt", root / "learner.pt")
+    if not candidate.exists():
+        return
+    summaries = list((root / "training" / f"iteration-{index:04d}").glob("*/summary.json"))
+    summaries = [json.loads(p.read_text()) for p in summaries]
+    summaries = [s for s in summaries if s.get("status") == "completed"]
+    if len(summaries) != 1:
+        raise ValueError("expected exactly one completed pending training summary")
+    training = summaries[0]
+    if training["steps"] != args.steps:
+        raise ValueError("pending candidate training step budget differs")
+    _, saved, payload = load_checkpoint(candidate, torch.device("cpu"), selfplay_only=True)
+    if not training_configs_match(saved, config) or payload["step"] != training["end_step"]:
+        raise ValueError("pending training metadata/checkpoint mismatch")
+    baseline_sha, candidate_sha = model_version(best), model_version(candidate)
+    if candidate_sha != model_version(learner):
+        # A completed candidate can be durable before the learner copy is published.
+        _, previous_config, previous = load_checkpoint(learner, torch.device("cpu"), selfplay_only=True)
+        if not training_configs_match(previous_config, config) or previous["step"] + 1 != training["start_step"]:
+            raise ValueError("pending candidate differs from learner continuation")
+        atomic_copy(candidate, learner)
+    append_loss_history(root / "training-loss.csv", training)
+    seed = config.seed + index * 100000 + 50000
+    candidate_name = f"{candidate.name} sha256={candidate_sha}"
+    baseline_name = f"best.pt sha256={baseline_sha}"
+    directory = root / "evaluation" / f"iteration-{index:04d}"
+    prefix, games = recoverable_prefix(directory, config, args, seed, candidate_name, baseline_name)
+    # Finish a match started before a restart, even if the new cadence skips this index.
+    result = None
+    elapsed = 0.0
+    if index % args.eval_every == 0 or prefix is not None:
+        report({"event": "resume_pending_evaluation", "iteration": index,
+                "reused_games": len(games), "training_step": payload["step"]})
+        if prefix is not None:
+            os.environ["TRANSFORMER_GO_RESUME_PREFIX"] = str(prefix.resolve())
+            evaluation._evaluation_game_task = cached_or_real_game
+            evaluation._EvaluationRecorder = PreservingRecorder
+        started = time.perf_counter()
+        try:
+            result = evaluation.evaluate_parallel(
+                config, candidate, best, args.eval_games, args.eval_workers, report,
+                required_candidate_win_prop=args.required_candidate_win_prop,
+                score_utility=args.score_utility, seed=seed,
+                device=torch.device(config.device), inference_batch_size=args.batch_size,
+                inference_wait_ms=args.wait_ms, evaluator_options={"cuda_config": config.cuda},
+                sgf_dir=directory, candidate_name=candidate_name, baseline_name=baseline_name)
+        finally:
+            if prefix is not None:
+                evaluation._evaluation_game_task = _REAL_GAME
+                evaluation._EvaluationRecorder = _REAL_RECORDER
+                os.environ.pop("TRANSFORMER_GO_RESUME_PREFIX", None)
+        elapsed = time.perf_counter() - started
+        if prefix is not None:
+            result["recovery"] = {"reused_games": len(games), "source": str(prefix),
+                                  "note": "original SGFs retain original backend metadata; remaining games use CUDA"}
+    promoted = result is not None and should_promote(result, args.required_candidate_win_prop)
     if promoted:
         atomic_copy(candidate, best)
-    result["recovery"] = {"reused_games": len(games), "source": str(prefix),
-                          "note": "original SGFs retain original backend metadata; remaining games use CUDA"}
     record = {"iteration": index, "candidate": str(candidate), "promoted": promoted,
               "training": training, "training_backend": training["training_backend"],
               "selfplay_policy": "katago", "exploration": exploration_settings(config, "katago"),
               "best_sha256": model_version(best), "evaluation": result, "min_moves": args.min_moves,
               "score_utility": args.score_utility, "promotion_policy": GATEKEEPER_PROTOCOL,
-              "required_candidate_win_prop": args.required_candidate_win_prop, "eval_seed": seed,
+              "required_candidate_win_prop": args.required_candidate_win_prop, "eval_seed": seed if result is not None else None,
+              "eval_every": args.eval_every, "evaluation_status": "completed" if result is not None else "skipped",
               "baseline_sha256": baseline_sha, "candidate_sha256": candidate_sha,
-              "selfplay_workers": 4, "eval_workers": args.eval_workers,
+              "selfplay_workers": args.selfplay_workers, "eval_workers": args.eval_workers,
               "inference_batch_size": args.batch_size, "inference_wait_ms": args.wait_ms,
               "inference_backend": "torch", "tree_reuse": True,
               "phase_seconds": {"selfplay": None, "training": None, "evaluation": elapsed},
               "iteration_seconds": None, "resume_seconds": elapsed,
               "timing_note": "full pre-interruption wall times unavailable; resume_seconds measures remaining evaluation"}
-    target = root / f"iteration-{index:04d}.json"
-    temporary = target.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(record, indent=2, allow_nan=False))
-    temporary.replace(target)
+    write_iteration_record(root, record)
     report({"event": "pending_iteration_completed", "iteration": index, "promoted": promoted,
             "resume_seconds": elapsed})
 
@@ -267,6 +281,8 @@ def main():
     parser.add_argument("--wait-ms", type=float, default=.5)
     parser.add_argument("--games", type=int, default=64)
     parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument("--eval-every", type=int, default=1, metavar="N",
+                        help="evaluate on absolute iterations divisible by N (default: 1)")
     parser.add_argument("--eval-games", type=int, default=100)
     parser.add_argument("--required-candidate-win-prop", type=float, default=.55)
     parser.add_argument("--min-moves", type=int, default=180)
@@ -277,16 +293,19 @@ def main():
     budget.add_argument("--iterations", type=int, help="additional completed loop iterations")
     budget.add_argument("--target-iteration", type=int, help="stop at this absolute iteration (default: 100)")
     args = parser.parse_args()
+    validate_eval_every(args.eval_every)
+    validate_gating_options(args.eval_games, args.required_candidate_win_prop)
     if args.cpu_affinity:
         os.sched_setaffinity(0, set(args.cpu_affinity))
     root = Path(args.output)
     config = load_config(args.config)
+    root.mkdir(parents=True, exist_ok=True)
     with (root / ".autodl-training.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seed_all(config.seed)
         before = max((int(p.stem.split("-")[1]) for p in root.glob("iteration-*.json")), default=0)
         recover_pending(root, config, args)
-        if args.resume_selfplay:
+        if args.resume_selfplay and (root / "best.pt").is_file():
             _SELFPLAY_REUSE = prepare_selfplay_reuse(root, config, args)
             if _SELFPLAY_REUSE:
                 actors.reserve_seed_block = reserve_with_selfplay_reuse
@@ -301,6 +320,7 @@ def main():
                 "args": vars(args), "remaining_iterations": remaining})
         run_pipeline(config, torch.device(config.device), root, iterations=remaining,
                      selfplay_games=args.games, train_steps=args.steps, eval_games=args.eval_games,
+                     eval_every=args.eval_every,
                      promote_threshold=args.required_candidate_win_prop,
                      min_moves=args.min_moves, score_utility=args.score_utility, selfplay_workers=args.selfplay_workers,
                      eval_workers=args.eval_workers, inference_batch_size=args.batch_size,

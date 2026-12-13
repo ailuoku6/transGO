@@ -158,7 +158,8 @@ def cmd_loop(args):
     device = (select_inference_device(config.device, args.inference_backend)
               if config.train.backend == "mlx" else select_device(config.device))
     run_pipeline(config, device, args.output, args.iterations,
-                 args.games, args.steps, args.eval_games, report=report, min_moves=args.min_moves,
+                 args.games, args.steps, args.eval_games, eval_every=args.eval_every,
+                 report=report, min_moves=args.min_moves,
                  score_utility=args.score_utility, promote_threshold=args.required_candidate_win_prop,
                  selfplay_workers=args.selfplay_workers, eval_workers=args.eval_workers,
                  inference_batch_size=args.inference_batch_size,
@@ -312,6 +313,8 @@ def main():
     p.add_argument("--config", default="configs/tiny.yaml"); p.add_argument("--output", default="runs/loop")
     p.add_argument("--iterations", type=int, default=1); p.add_argument("--games", type=int, default=8)
     p.add_argument("--steps", type=int, default=100)
+    p.add_argument("--eval-every", type=int, default=1, metavar="N",
+                   help="evaluate on absolute iterations divisible by N (default: 1)")
     p.add_argument("--eval-games", type=int, default=DEFAULT_GATING_GAMES,
                    help="maximum games per gatekeeper match (default: 200); may stop once decided")
     p.add_argument("--required-candidate-win-prop", type=float, default=DEFAULT_REQUIRED_WIN_PROP,

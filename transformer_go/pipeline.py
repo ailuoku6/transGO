@@ -32,6 +32,18 @@ def atomic_copy(source, target):
     temporary.replace(target)
 
 
+def validate_eval_every(eval_every):
+    if type(eval_every) is not int or eval_every < 1:
+        raise ValueError("eval_every must be a positive integer")
+
+
+def write_iteration_record(root, record):
+    target = root / f"iteration-{record['iteration']:04d}.json"
+    temporary = target.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(record, indent=2, allow_nan=False))
+    temporary.replace(target)
+
+
 def should_promote(result, threshold=DEFAULT_REQUIRED_WIN_PROP):
     """Use match points, including only mathematically conclusive early stops."""
     tallied = result["wins"] + result["losses"] + result["draws"] + result.get("no_results", 0)
@@ -49,9 +61,10 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                  eval_games=DEFAULT_GATING_GAMES, promote_threshold=DEFAULT_REQUIRED_WIN_PROP, report=print, min_moves=0,
                  score_utility=0.0, selfplay_workers=1, eval_workers=1,
                  inference_batch_size=256, inference_wait_ms=2.0, selfplay_policy="katago",
-                 evaluator_options=None):
+                 evaluator_options=None, eval_every=1):
     if iterations < 1:
         raise ValueError("invalid iteration count")
+    validate_eval_every(eval_every)
     validate_gating_options(eval_games, promote_threshold)
     validate_min_moves(config.board_size, min_moves)
     validate_batching(inference_batch_size, inference_wait_ms)
@@ -121,13 +134,16 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         phase_seconds["training"] = time.perf_counter() - phase_started
         phase_started = time.perf_counter()
         baseline_sha256 = model_version(best_path)
+        candidate_sha256 = model_version(candidate)
         # A reproducible new match distribution for each iteration, including
         # when resuming an existing run. Keep Config/checkpoint schema unchanged.
         eval_seed = config.seed + index * 100000 + 50000
         eval_recording = {"sgf_dir": root / "evaluation" / f"iteration-{index:04d}",
-                          "candidate_name": f"{candidate.name} sha256={model_version(candidate)}",
+                          "candidate_name": f"{candidate.name} sha256={candidate_sha256}",
                           "baseline_name": f"best.pt sha256={baseline_sha256}"}
-        if eval_workers > 1:
+        if index % eval_every:
+            result = None
+        elif eval_workers > 1:
             # Release the training model before the central service loads
             # one candidate and one baseline for all CPU search workers.
             del model
@@ -147,16 +163,17 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                                   eval_games, report, score_utility=score_utility,
                                   required_candidate_win_prop=promote_threshold, seed=eval_seed,
                                   **eval_recording)
-        phase_seconds["evaluation"] = time.perf_counter() - phase_started
-        promoted = should_promote(result, promote_threshold)
+        phase_seconds["evaluation"] = 0.0 if result is None else time.perf_counter() - phase_started
+        promoted = result is not None and should_promote(result, promote_threshold)
         if promoted: atomic_copy(candidate, best_path)
         record = {"iteration": index, "candidate": str(candidate), "promoted": promoted,
                   "training": training["summary"], "training_backend": config.train.backend,
                   "selfplay_policy": selfplay_policy, "exploration": exploration_settings(config, selfplay_policy),
-                  "best_sha256": model_version(best_path), "evaluation": result, "min_moves": min_moves,
+                  "best_sha256": candidate_sha256 if promoted else baseline_sha256, "evaluation": result, "min_moves": min_moves,
                   "score_utility": score_utility, "promotion_policy": GATEKEEPER_PROTOCOL,
-                  "required_candidate_win_prop": promote_threshold, "eval_seed": eval_seed,
-                  "baseline_sha256": baseline_sha256, "candidate_sha256": model_version(candidate),
+                  "required_candidate_win_prop": promote_threshold, "eval_seed": eval_seed if result is not None else None,
+                  "eval_every": eval_every, "evaluation_status": "completed" if result is not None else "skipped",
+                  "baseline_sha256": baseline_sha256, "candidate_sha256": candidate_sha256,
                   "selfplay_workers": selfplay_workers, "eval_workers": eval_workers,
                   "inference_batch_size": inference_batch_size,
                   "inference_backend": options.get("backend", "torch"),
@@ -171,5 +188,5 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                   "inference_wait_ms": inference_wait_ms, "tree_reuse": True,
                   "phase_seconds": phase_seconds, "selfplay_inference": selfplay_inference,
                   "iteration_seconds": time.perf_counter() - iteration_started}
-        (root/f"iteration-{index:04d}.json").write_text(json.dumps(record, indent=2))
+        write_iteration_record(root, record)
         report(record)

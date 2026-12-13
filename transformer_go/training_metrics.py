@@ -86,6 +86,9 @@ def append_loss_history(path, summary):
             reader = csv.DictReader(stream)
             old_fields = reader.fieldnames or []
             old_rows = list(reader)
+    # Recovery can revisit the same completed attempt after its CSV row was written.
+    if any(prior.get("summary_path") == row["summary_path"] for prior in old_rows):
+        return
     fields = old_fields + [key for key in row if key not in old_fields]
     if old_fields and fields != old_fields:
         with NamedTemporaryFile("w", newline="", encoding="utf-8", dir=path.parent,
