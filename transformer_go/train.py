@@ -116,7 +116,8 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
     validate_training_backend(config)
     load_started = time.perf_counter()
     replay = load_replay_window(directory, config.board_size, config.train.replay_positions,
-                                distinct_games=config.train.distinct_games)
+                                distinct_games=config.train.distinct_games,
+                                stratified_replay=config.train.stratified_replay)
     replay_load_seconds = time.perf_counter() - load_started
     rng = np.random.default_rng(config.seed)
     learner = None

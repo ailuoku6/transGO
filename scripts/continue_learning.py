@@ -22,6 +22,10 @@ def migrate(path, target, expected, config, step=None):
     if step is not None and (payload["step"] != step or payload.get("optimizer") is None):
         raise ValueError("missing optimizer or incorrect learner step")
     saved.train.replay_positions = config.train.replay_positions
+    saved.train.stratified_replay = config.train.stratified_replay
+    if config.train.batch_size < 1:
+        raise ValueError("invalid training batch size")
+    saved.train.batch_size = config.train.batch_size
     saved.train.distinct_games = config.train.distinct_games
     saved.train.preserve_policy_zeros = config.train.preserve_policy_zeros
     saved.search.staged_value = config.search.staged_value

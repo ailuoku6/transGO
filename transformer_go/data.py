@@ -307,7 +307,7 @@ class ReplayWindow:
     Shards are compressed as they are read, avoiding both the full float32
     window and concatenation peak. Sampling preserves historical probabilities.
     """
-    def __init__(self, chunks, *, distinct_games=False):
+    def __init__(self, chunks, *, distinct_games=False, stratified_replay=False):
         self.distinct_games = distinct_games
         chunks = self.chunks = [_ReplayChunk(chunk) for chunk in chunks]
         self.ends = np.cumsum([len(chunk["value"]) for chunk in chunks])
@@ -318,6 +318,14 @@ class ReplayWindow:
         self.game_probability = np.diff(np.r_[0., self.cdf[self.ends-1]])
         self.game_probability /= self.game_probability.sum()
         self.starts = np.r_[0, self.ends[:-1]]
+        self.strata = []
+        if stratified_replay:
+            # Age ranges count positions newest first, including split games.
+            for lo, hi, share in ((0, 100_000, 5), (100_000, 400_000, 3),
+                                  (400_000, 1_000_000, 2)):
+                sizes = np.maximum(0, np.minimum(self.ends, hi) - np.maximum(self.starts, lo))
+                if sizes.any():
+                    self.strata.append((np.maximum(self.starts, lo), sizes, share))
         self.dtypes = {key: np.result_type(*(chunk.dtypes[key] for chunk in chunks)) for key in FIELDS}
         if any("policy_weight" in chunk.arrays for chunk in chunks):
             self.dtypes["policy_weight"] = np.dtype(np.float32)
@@ -327,6 +335,8 @@ class ReplayWindow:
         return int(self.ends[-1])
 
     def sample(self, rng, count):
+        if self.strata:
+            return self.take(self._stratified_indices(rng, count))
         # Generator.choice(p=...) builds this same CDF on every call. Cache it
         # once, retaining its random draws and right-sided search semantics.
         if self.distinct_games:
@@ -339,6 +349,34 @@ class ReplayWindow:
             return self.take(rng.integers(self.starts[ids], self.ends[ids]))
         indices = self.cdf.searchsorted(rng.random(count), side="right")
         return self.take(indices)
+
+    def _stratified_indices(self, rng, count):
+        # One random rounding offset keeps the batch full and quotas unbiased.
+        cumulative = np.cumsum([s[2] for s in self.strata])
+        cuts = (count * cumulative + rng.integers(cumulative[-1])) // cumulative[-1]
+        used = np.zeros(len(self.ends), dtype=bool)
+        rows = []
+        for (start, sizes, _), quota in zip(self.strata, np.diff(np.r_[0, cuts])):
+            weights = sizes.copy()
+            weights[used] = 0
+            n = min(quota, np.count_nonzero(weights))
+            if not n:
+                continue
+            ids = rng.choice(len(weights), n, replace=False, p=weights / weights.sum())
+            used[ids] = True
+            age = rng.integers(start[ids], start[ids] + sizes[ids])
+            # Each individual game is stored in chronological order.
+            rows.extend(self.ends[ids] - 1 - (age - self.starts[ids]))
+        # During warm-up, fill short tiers from other unused games first.
+        while len(rows) < count:
+            available = np.flatnonzero(~used)
+            if not len(available):
+                used.fill(False)
+                continue
+            ids = rng.choice(available, min(count - len(rows), len(available)), replace=False)
+            used[ids] = True
+            rows.extend(rng.integers(self.starts[ids], self.ends[ids]))
+        return rng.permutation(np.asarray(rows, dtype=np.int64))
 
     def take(self, indices):
         indices = np.asarray(indices, dtype=np.int64)
@@ -361,8 +399,10 @@ class ReplayWindow:
         return result
 
 
-def load_replay_window(directory: str | Path, size: int, max_positions: int, *, distinct_games=False):
-    return ReplayWindow(_replay_chunks(directory, size, max_positions), distinct_games=distinct_games)
+def load_replay_window(directory: str | Path, size: int, max_positions: int, *,
+                       distinct_games=False, stratified_replay=False):
+    return ReplayWindow(_replay_chunks(directory, size, max_positions), distinct_games=distinct_games,
+                        stratified_replay=stratified_replay)
 
 
 def transform_spatial(x, symmetry: int):

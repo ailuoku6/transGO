@@ -54,6 +54,7 @@ class TrainConfig:
     grad_clip: float = 1.0
     replay_positions: int = 2000000
     distinct_games: bool = False
+    stratified_replay: bool = False
     preserve_policy_zeros: bool = False
     score_weight: float = 0.3
     ownership_weight: float = 0.2
@@ -69,6 +70,10 @@ class TrainConfig:
     score_student_t_df: float = 5.0
 
     def __post_init__(self):
+        if type(self.stratified_replay) is not bool:
+            raise ValueError("stratified_replay must be boolean")
+        if self.stratified_replay and (not self.distinct_games or self.replay_positions != 1_000_000):
+            raise ValueError("stratified replay requires distinct games and a 1M position window")
         if type(self.distinct_games) is not bool or type(self.preserve_policy_zeros) is not bool:
             raise ValueError("replay and soft target switches must be boolean")
         if self.backend not in ("torch", "mlx"):
