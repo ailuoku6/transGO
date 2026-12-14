@@ -29,11 +29,14 @@ def _load_actor(raw, checkpoint, requested_device=None, evaluator_options=None):
         options.setdefault("cuda_config", config.cuda)
     device = select_inference_device(requested, options.get("backend", "torch"))
     if checkpoint:
-        model, config, _ = load_checkpoint(checkpoint, device, selfplay_only=True)
+        model, saved, _ = load_checkpoint(checkpoint, device, selfplay_only=True)
+        if saved.model != config.model or saved.board_size != config.board_size:
+            raise ValueError("selfplay checkpoint architecture or board size differs")
         version = model_version(checkpoint)
     else:
         model = PolicyValueNet(config.model).to(device)
         version = "untrained"
+    options.setdefault("staged_value", config.search.staged_value)
     evaluator = Evaluator(model, device, **options)
     try:
         evaluator.prepare(config.board_size)

@@ -65,9 +65,14 @@ def mlx_losses(outputs, batch, config):
     target = normalize(batch['policy'])
     logp = mx.where(batch['legal'], logsoftmax(outputs['policy_logits']), 0)
     main = -(target * logp).sum(axis=-1)
-    soft = normalize(mx.maximum(target, 1e-7) ** config.policy_soft_exponent)
+    soft = normalize(mx.maximum(target, 0. if config.preserve_policy_zeros else 1e-7) ** config.policy_soft_exponent)
     policy = ((main - config.policy_soft_weight * (soft * logp).sum(axis=-1)) /
-              (1 + config.policy_soft_weight)).mean()
+              (1 + config.policy_soft_weight))
+    if "policy_weight" in batch:
+        weights = batch["policy_weight"]
+        policy = (policy * weights).sum() / mx.maximum(weights.sum(), 1)
+    else:
+        policy = policy.mean()
     value = -(smoothed(batch['value'], config.value_label_smoothing) * logsoftmax(outputs['value_logits'])).sum(axis=-1).mean()
     mask = batch['aux_mask']
     denominator = mx.maximum(mask.sum(), 1)

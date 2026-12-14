@@ -18,7 +18,7 @@ import numpy as np
 from transformer_go import evaluate as evaluation
 from transformer_go import actors
 from transformer_go.checkpoint import load_checkpoint, model_version
-from transformer_go.config import load_config, training_configs_match
+from transformer_go.config import SearchConfig, load_config, training_configs_match
 from transformer_go.exploration import exploration_settings
 from transformer_go.gating import GATEKEEPER_PROTOCOL, validate_gating_options
 from transformer_go.pipeline import atomic_copy, run_pipeline, should_promote
@@ -94,7 +94,8 @@ def prepare_selfplay_reuse(root, config, args):
             continue
         if (meta.get('source') != 'selfplay' or meta.get('model_version') != version
                 or meta.get('board_size') != config.board_size or meta.get('komi') != config.komi
-                or meta.get('rules') != config.rules or meta.get('search') != config.to_dict()['search']
+                or meta.get('rules') != config.rules or (not isinstance(meta.get('search'), dict)
+                or {**vars(SearchConfig()), **meta['search']} != config.to_dict()['search'])
                 or meta.get('min_moves') != args.min_moves or meta.get('score_utility') != args.score_utility
                 or meta.get('exploration') != expected_exploration or not path.with_suffix('.sgf').exists()):
             raise ValueError('partial selfplay metadata differs from the resumed protocol')
@@ -184,6 +185,7 @@ def recoverable_prefix(directory, config, args, seed, candidate_name, baseline_n
         if (meta["candidate"] != candidate_name or meta["baseline"] != baseline_name
                 or meta["match_seed"] != seed or meta["score_utility"] != args.score_utility
                 or settings["simulations"] != config.search.simulations
+                or settings.get("staged_value", False) != config.search.staged_value
                 or settings["board_size"] != config.board_size
                 or settings["komi"] != config.komi or settings["rules"] != config.rules
                 or settings["max_moves"] != 1600):

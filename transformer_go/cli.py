@@ -55,11 +55,15 @@ def cmd_selfplay(args):
         return
     model = PolicyValueNet(config.model).to(device)
     if args.checkpoint:
-        model, config, _ = load_checkpoint(args.checkpoint, device, selfplay_only=True)
+        model, saved, _ = load_checkpoint(args.checkpoint, device, selfplay_only=True)
+        if saved.model != config.model or saved.board_size != config.board_size:
+            raise ValueError("selfplay checkpoint architecture or board size differs")
         version = model_version(args.checkpoint)
     else:
         version = "untrained"
-    evaluator = Evaluator(model, device, **evaluator_options(args))
+    options = evaluator_options(args)
+    options.setdefault("staged_value", config.search.staged_value)
+    evaluator = Evaluator(model, device, **options)
     generate(config, evaluator, args.output, args.games, args.seed, version, report,
              min_moves=args.min_moves, score_utility=args.score_utility, selfplay_policy=args.selfplay_policy)
     print(json.dumps({"event": "selfplay_complete", "evaluator_calls": evaluator.calls,
@@ -144,8 +148,9 @@ def cmd_eval(args):
     baseline, previous, _ = load_checkpoint(args.baseline, device)
     if saved.board_size != config.board_size or previous.board_size != config.board_size:
         raise ValueError("evaluation board size differs from checkpoints")
-    print(json.dumps(evaluate(config, Evaluator(candidate, device, **evaluator_options(args)),
-                              Evaluator(baseline, device, **evaluator_options(args)), args.games,
+    options = dict(evaluator_options(args), staged_value=config.search.staged_value)
+    print(json.dumps(evaluate(config, Evaluator(candidate, device, **options),
+                              Evaluator(baseline, device, **options), args.games,
                               report, score_utility=args.score_utility,
                               required_candidate_win_prop=args.required_candidate_win_prop,
                               seed=args.seed, **recording), indent=2))

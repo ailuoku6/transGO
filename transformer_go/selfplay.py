@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import numpy as np
 from ._native import Board
@@ -29,8 +30,15 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
     max_moves = 4*board.size*board.size+100 if max_moves is None else max_moves
     early_forced_passes = 0
     removed_mass, raw_tail_mass, target_tail_mass = [], [], []
+    # Keep the legacy RNG sequence unchanged with mixed budgets disabled.
+    fast = None
+    weights = []
+    if config.search.fast_probability:
+        fast = replace(config.search, simulations=config.search.fast_visits, fast_probability=0.)
     for t in range(max_moves):
-        result = search(board, evaluator, config.search, seed=int(rng.integers(2**31)), noise=True,
+        cheap = fast is not None and rng.random() < config.search.fast_probability
+        weights.append(0.0 if cheap else 1.0)
+        result = search(board, evaluator, fast if cheap else config.search, seed=int(rng.integers(2**31)), noise=True,
                         min_moves=min_moves, score_utility=score_utility, session=session,
                         shaped_noise=selfplay_policy == "katago", policy_correction=selfplay_policy == "katago")
         temperature = selfplay_temperature(t, board.size, selfplay_policy, config.search.temperature_moves)
@@ -77,6 +85,11 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
                                         "mean_raw_single_visit_mass": float(np.mean(raw_tail_mass)),
                                         "mean_target_single_visit_mass": float(np.mean(target_tail_mass))},
             "early_forced_passes": early_forced_passes}
+    if fast is not None:
+        # A reused tree may already exceed the cheap cap. Conservatively
+        # supervise policy only on explicitly requested full searches.
+        data["policy_weight"] = np.asarray(weights, dtype=np.float32)
+        meta["full_search_moves"] = int(sum(weights))
     return data, meta, dumps(n, config.komi, actions, score, config.rules)
 
 

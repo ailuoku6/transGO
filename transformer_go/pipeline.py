@@ -73,6 +73,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         raise ValueError("too many self-play games for non-overlapping iteration seeds")
     validate_training_backend(config)
     options = dict(evaluator_options or {})
+    options.setdefault("staged_value", config.search.staged_value)
     if options.get("backend", "torch") == "torch":
         options.setdefault("cuda_config", config.cuda)
     inference_device = select_inference_device(str(device), options.get("backend", "torch"))

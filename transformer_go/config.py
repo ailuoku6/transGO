@@ -31,6 +31,18 @@ class SearchConfig:
     dirichlet_alpha: float = 0.15
     dirichlet_epsilon: float = 0.25
     temperature_moves: int = 20
+    staged_value: bool = False
+    fast_probability: float = 0.0
+    fast_visits: int = 100
+
+    def __post_init__(self):
+        if (type(self.staged_value) is not bool or isinstance(self.fast_probability, bool)
+                or not isinstance(self.fast_probability, (float, int))
+                or not math.isfinite(self.fast_probability) or not 0 <= self.fast_probability < 1):
+            raise ValueError("invalid staged_value or fast_probability")
+        if type(self.fast_visits) is not int or self.fast_visits < 1 or (
+                self.fast_probability and self.fast_visits >= self.simulations):
+            raise ValueError("fast_visits must be positive and below full search when enabled")
 
 
 @dataclass
@@ -41,6 +53,8 @@ class TrainConfig:
     weight_decay: float = 0.0001
     grad_clip: float = 1.0
     replay_positions: int = 2000000
+    distinct_games: bool = False
+    preserve_policy_zeros: bool = False
     score_weight: float = 0.3
     ownership_weight: float = 0.2
     moves_weight: float = 0.1
@@ -55,6 +69,8 @@ class TrainConfig:
     score_student_t_df: float = 5.0
 
     def __post_init__(self):
+        if type(self.distinct_games) is not bool or type(self.preserve_policy_zeros) is not bool:
+            raise ValueError("replay and soft target switches must be boolean")
         if self.backend not in ("torch", "mlx"):
             raise ValueError("training backend must be torch or mlx")
         probabilities = (
@@ -134,6 +150,8 @@ class Config:
     cuda: CUDAConfig = field(default_factory=CUDAConfig)
 
     def __post_init__(self):
+        if self.search.staged_value and self.board_size != 19:
+            raise ValueError("staged value calibration requires 19x19")
         if not 2 <= self.board_size <= 19:
             raise ValueError("board_size must be in [2,19]")
         if not isinstance(self.rules, str) or not self.rules.strip():

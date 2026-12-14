@@ -2,6 +2,7 @@ import numpy as np
 import torch
 from ._native import Board, Search
 from .config import SearchConfig
+from .value_calibration import staged_wdl
 
 
 class Evaluator:
@@ -10,18 +11,19 @@ class Evaluator:
 
     def __init__(self, model, device, *, backend="torch", coreml_batch_size=16,
                  coreml_cache_dir="runs/coreml", coreml_layout="auto", coreml_batching="adaptive",
-                 inference_cache_size=0, coreml_execution="dual", cuda_config=None):
+                 inference_cache_size=0, coreml_execution="dual", cuda_config=None, staged_value=None):
         if coreml_execution not in ("dual", "ane"):
             raise ValueError("coreml_execution must be dual or ane")
         if backend not in ("torch", "coreml"):
             raise ValueError("inference backend must be torch or coreml")
         self.model, self.device = model, device
         self.backend = backend
+        self.staged_value = getattr(model, "staged_value", False) if staged_value is None else staged_value
         self.coreml = None
         self.cuda = None
         if backend == "torch" and torch.device(device).type == "cuda":
             from .cuda_runtime import CUDAInference
-            self.cuda = CUDAInference(model, device, cuda_config)
+            self.cuda = CUDAInference(model, device, cuda_config, staged_value=self.staged_value)
         if backend == "coreml":
             from .coreml import CoreMLBackend
             if coreml_batching not in ("fixed", "adaptive"):
@@ -50,7 +52,8 @@ class Evaluator:
         from .coreml_dual import CoreMLDeviceView
         result = {}
         for device in ('ane', 'gpu'):
-            evaluator = Evaluator(self.model, self.device, inference_cache_size=self.cache.capacity)
+            evaluator = Evaluator(self.model, self.device, inference_cache_size=self.cache.capacity,
+                                  staged_value=self.staged_value)
             evaluator.coreml = CoreMLDeviceView(self.coreml, device)
             evaluator.backend = 'coreml'
             result[device] = evaluator
@@ -94,7 +97,11 @@ class Evaluator:
             mask = torch.as_tensor(legal, dtype=torch.bool)
             outputs["policy_logits"] = outputs["policy_logits"].masked_fill(~mask, float("-inf"))
         policies = outputs["policy_logits"].softmax(-1)
-        wdl = outputs["value_logits"].softmax(-1)
+        if self.staged_value:
+            calibration_features = torch.as_tensor(features, device=outputs["value_logits"].device)
+            wdl = staged_wdl(outputs["value_logits"], calibration_features)
+        else:
+            wdl = outputs["value_logits"].softmax(-1)
         values = wdl[:, 2] - wdl[:, 0]
         self.calls += 1
         self.positions += len(features)

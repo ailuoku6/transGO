@@ -141,6 +141,7 @@ def _load_evaluation_models(raw, candidate_path, baseline_path, requested_device
     if (candidate_raw["model"] != requested_raw["model"] or
             candidate_raw["board_size"] != requested_raw["board_size"]):
         raise ValueError("evaluation checkpoint configuration differs from requested config")
+    options.setdefault("staged_value", config.search.staged_value)
     evaluators = {"candidate": Evaluator(candidate, device, **options),
                   "baseline": Evaluator(baseline, device, **options)}
     try:
@@ -208,6 +209,7 @@ def _play_settings(config, max_moves, temperature=None):
             "temperature_override": temperature,
             "move_selection": "visit-argmax" if temperature == 0 else "visit-temperature-sampling",
             "simulations": config.search.simulations,
+            "staged_value": config.search.staged_value,
             "root_noise": False, "tree_reuse": True,
             "search_budget": "retained-plus-new-edge-visits"}
 

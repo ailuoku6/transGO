@@ -19,10 +19,10 @@ def initialize_cuda_process(models, device, settings, sizes, slots, preparation_
     _RUNTIMES = {}
     # This process owns CUDA on its main thread; no deferred executor warmup.
     settings = replace(settings, async_inference=False, process_inference=False)
-    for key, (config, state) in models.items():
+    for key, (config, state, staged_value) in models.items():
         model = PolicyValueNet(config)
         model.load_state_dict(state)
-        runtime = CUDAInference(model.to(device).eval(), device, settings)
+        runtime = CUDAInference(model.to(device).eval(), device, settings, staged_value=staged_value)
         for size in sizes:
             runtime.prepare(size, settings.inference_batch_sizes)
         _RUNTIMES[key] = runtime
@@ -104,7 +104,8 @@ class CUDAProcessExecutor:
         if slots is None:
             raise ValueError('CUDA process inference requires shared memory')
         first = next(iter(evaluators.values())).cuda
-        models = {key: (e.model.config, {name: value.detach().cpu() for name, value in e.model.state_dict().items()})
+        models = {key: (e.model.config, {name: value.detach().cpu() for name, value in e.model.state_dict().items()},
+                        e.cuda.staged_value)
                   for key, e in evaluators.items()}
         self.preparation_queue = context.Queue(maxsize=first.settings.inference_queue_depth)
         self.pool = ProcessPoolExecutor(1, mp_context=context, initializer=initialize_cuda_process,

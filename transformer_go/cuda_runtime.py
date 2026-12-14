@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 from .config import CUDAConfig
+from .value_calibration import staged_wdl
 
 
 def cuda_hardware(device):
@@ -223,7 +224,8 @@ class CUDABatches:
 
 class CUDAInference:
     """Single-device predictor with bounded, reusable batch/geometry buckets."""
-    def __init__(self, model, device, settings=None):
+    def __init__(self, model, device, settings=None, *, staged_value=False):
+        self.staged_value = staged_value
         self.model, self.device = model, torch.device(device)
         if self.device.type == "cuda" and self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
@@ -258,7 +260,7 @@ class CUDAInference:
                 policy, wdl, score = raw["policy_logits"].float(), raw["value_logits"].float(), raw["score_mean"].float()
                 if self.settings.fused_inference:
                     policy = policy.masked_fill(~legal, float("-inf")).softmax(-1)
-                    wdl = wdl.softmax(-1)
+                    wdl = staged_wdl(wdl, features) if self.staged_value else wdl.softmax(-1)
                     return torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:, None]), dim=1)
                 return policy, wdl, score
 
@@ -339,7 +341,7 @@ class CUDAInference:
             policy, wdl, score = self._runner(size)(gpu)
             mask = torch.as_tensor(np.ascontiguousarray(legal), device=self.device, dtype=torch.bool)
             policy = policy[:count].masked_fill(~mask, float("-inf")).softmax(-1)
-            wdl = wdl[:count].softmax(-1)
+            wdl = staged_wdl(wdl[:count], gpu[:count]) if self.staged_value else wdl[:count].softmax(-1)
             # A single D2H transfer/synchronization for the entire search response.
             packed = torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:count, None]), dim=1).cpu().numpy()
         if not np.isfinite(packed).all():

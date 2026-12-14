@@ -50,10 +50,16 @@ def losses(outputs, batch, config):
     logp = outputs["policy_logits"].log_softmax(-1).masked_fill(~legal, 0.0)
     policy_target_loss = -(target_policy * logp).sum(-1)
     # A fourth-root target is KataGo's low-visit policy auxiliary objective.
-    soft_target = _normalize_policy(target_policy.clamp_min(1.0e-7).pow(config.policy_soft_exponent), legal)
+    floor = 0.0 if config.preserve_policy_zeros else 1.0e-7
+    soft_target = _normalize_policy(target_policy.clamp_min(floor).pow(config.policy_soft_exponent), legal)
     policy_soft_loss = -(soft_target * logp).sum(-1)
     policy = ((policy_target_loss + config.policy_soft_weight * policy_soft_loss) /
-              (1.0 + config.policy_soft_weight)).mean()
+              (1.0 + config.policy_soft_weight))
+    if "policy_weight" in batch:
+        weights = batch["policy_weight"].float()
+        policy = (policy * weights).sum() / weights.sum().clamp_min(1)
+    else:
+        policy = policy.mean()
 
     value_target = _smoothed_one_hot(batch["value"], 3, config.value_label_smoothing)
     value = -(value_target * F.log_softmax(outputs["value_logits"], dim=-1)).sum(-1).mean()
@@ -109,7 +115,8 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
             raise ValueError("resume checkpoint configuration differs from requested config")
     validate_training_backend(config)
     load_started = time.perf_counter()
-    replay = load_replay_window(directory, config.board_size, config.train.replay_positions)
+    replay = load_replay_window(directory, config.board_size, config.train.replay_positions,
+                                distinct_games=config.train.distinct_games)
     replay_load_seconds = time.perf_counter() - load_started
     rng = np.random.default_rng(config.seed)
     learner = None

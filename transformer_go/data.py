@@ -14,6 +14,10 @@ OLDEST_REPLAY_WEIGHT = 1.0
 NEWEST_REPLAY_WEIGHT = 4.0
 
 
+def _fields(data):
+    return FIELDS + (("policy_weight",) if "policy_weight" in data else ())
+
+
 def validate(data: dict):
     features = data["features"]
     if features.ndim != 4 or features.shape[1] != 21 or features.shape[2] != features.shape[3]:
@@ -23,6 +27,10 @@ def validate(data: dict):
         raise ValueError("empty shard")
     shapes = {"legal": (count, n*n+1), "policy": (count, n*n+1), "value": (count,),
               "score": (count,), "ownership": (count, n, n), "moves_left": (count,), "aux_mask": (count,)}
+    if "policy_weight" in data:
+        shapes["policy_weight"] = (count,)
+        if not np.isin(data["policy_weight"], [0, 1]).all():
+            raise ValueError("invalid policy weight")
     for key, shape in shapes.items():
         if data[key].shape != shape or not np.isfinite(data[key]).all():
             raise ValueError(f"invalid {key}")
@@ -41,6 +49,8 @@ def validate(data: dict):
 
 def write_shard(directory: str | Path, data: dict, metadata: dict) -> Path:
     validate(data)
+    if metadata.get("search", {}).get("fast_probability", 0) and "policy_weight" not in data:
+        raise ValueError("mixed search replay requires policy_weight")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     game_id = str(uuid.uuid4())
@@ -59,11 +69,13 @@ def write_shard(directory: str | Path, data: dict, metadata: dict) -> Path:
 
 def read_shard(path: str | Path):
     with np.load(path, allow_pickle=False) as shard:
-        data = {k: shard[k] for k in FIELDS}
+        data = {k: shard[k] for k in _fields(shard.files)}
         meta = json.loads(str(shard["metadata"]))
     if meta.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("unsupported shard schema")
     validate(data)
+    if meta.get("search", {}).get("fast_probability", 0) and "policy_weight" not in data:
+        raise ValueError("mixed search replay requires policy_weight")
     return data, meta
 
 
@@ -161,14 +173,17 @@ def _relabel_legacy_shard(path: Path, data: dict, metadata: dict) -> tuple[dict,
 def _training_signature(path: Path):
     # CRC and size are only a fast candidate filter, never proof of equality.
     with ZipFile(path) as archive:
+        keys = _fields({Path(n).stem for n in archive.namelist()})
         return tuple((archive.getinfo(f"{key}.npy").CRC,
-                      archive.getinfo(f"{key}.npy").file_size) for key in FIELDS)
+                      archive.getinfo(f"{key}.npy").file_size) for key in keys)
 
 
 def _same_training_arrays(first: Path, second: Path) -> bool:
     """Compare all serialized training arrays exactly after a signature match."""
     with ZipFile(first) as left, ZipFile(second) as right:
-        for key in FIELDS:
+        if ("policy_weight.npy" in left.namelist()) != ("policy_weight.npy" in right.namelist()):
+            return False
+        for key in _fields({Path(n).stem for n in left.namelist()}):
             member = f"{key}.npy"
             with left.open(member) as a, right.open(member) as b:
                 while True:
@@ -237,6 +252,9 @@ def load_replay(directory: str | Path, size: int, max_positions: int, *,
     """Materialize the validated recent window for array-oriented callers."""
     chunks = list(_replay_chunks(directory, size, max_positions))
     replay = {k: np.concatenate([c[k] for c in chunks]) for k in FIELDS}
+    if any("policy_weight" in c for c in chunks):
+        replay["policy_weight"] = np.concatenate([
+            c.get("policy_weight", np.ones(len(c["value"]), np.float32)) for c in chunks])
     if not return_sampling_weights:
         return replay
     return replay, _sampling_weights(chunks)
@@ -289,14 +307,20 @@ class ReplayWindow:
     Shards are compressed as they are read, avoiding both the full float32
     window and concatenation peak. Sampling preserves historical probabilities.
     """
-    def __init__(self, chunks):
+    def __init__(self, chunks, *, distinct_games=False):
+        self.distinct_games = distinct_games
         chunks = self.chunks = [_ReplayChunk(chunk) for chunk in chunks]
         self.ends = np.cumsum([len(chunk["value"]) for chunk in chunks])
         weights = _sampling_weights(chunks)
         probability = weights / weights.sum()
         self.cdf = probability.cumsum()
         self.cdf /= self.cdf[-1]
+        self.game_probability = np.diff(np.r_[0., self.cdf[self.ends-1]])
+        self.game_probability /= self.game_probability.sum()
+        self.starts = np.r_[0, self.ends[:-1]]
         self.dtypes = {key: np.result_type(*(chunk.dtypes[key] for chunk in chunks)) for key in FIELDS}
+        if any("policy_weight" in chunk.arrays for chunk in chunks):
+            self.dtypes["policy_weight"] = np.dtype(np.float32)
         self.nbytes = sum(chunk.nbytes for chunk in chunks)
 
     def __len__(self):
@@ -305,6 +329,14 @@ class ReplayWindow:
     def sample(self, rng, count):
         # Generator.choice(p=...) builds this same CDF on every call. Cache it
         # once, retaining its random draws and right-sided search semantics.
+        if self.distinct_games:
+            # Weighted draws without replacement per batch. Small windows
+            # start a fresh pass only once all available games were drawn.
+            games = len(self.chunks)
+            ids = np.concatenate([rng.choice(games, min(count-i, games), replace=False,
+                                             p=self.game_probability)
+                                  for i in range(0, count, games)])
+            return self.take(rng.integers(self.starts[ids], self.ends[ids]))
         indices = self.cdf.searchsorted(rng.random(count), side="right")
         return self.take(indices)
 
@@ -313,19 +345,24 @@ class ReplayWindow:
         if indices.ndim != 1 or np.any(indices < 0) or np.any(indices >= len(self)):
             raise IndexError("replay indices must be a one-dimensional in-range array")
         first = self.chunks[0]
-        result = {key: np.empty((len(indices), *first.shapes[key]), dtype=self.dtypes[key]) for key in FIELDS}
+        result = {key: np.empty((len(indices), *first.shapes.get(key, ())),
+                                dtype=self.dtypes[key]) for key in self.dtypes}
         shard_ids = self.ends.searchsorted(indices, side="right")
         for shard_id in np.unique(shard_ids):
             rows = np.flatnonzero(shard_ids == shard_id)
             offset = self.ends[shard_id - 1] if shard_id else 0
             local = indices[rows] - offset
-            for key in FIELDS:
-                result[key][rows] = self.chunks[shard_id].take(key, local)
+            chunk = self.chunks[shard_id]
+            for key in result:
+                if key == "policy_weight" and key not in chunk.arrays:
+                    result[key][rows] = 1
+                else:
+                    result[key][rows] = chunk.take(key, local)
         return result
 
 
-def load_replay_window(directory: str | Path, size: int, max_positions: int):
-    return ReplayWindow(_replay_chunks(directory, size, max_positions))
+def load_replay_window(directory: str | Path, size: int, max_positions: int, *, distinct_games=False):
+    return ReplayWindow(_replay_chunks(directory, size, max_positions), distinct_games=distinct_games)
 
 
 def transform_spatial(x, symmetry: int):
