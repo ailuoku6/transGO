@@ -108,11 +108,13 @@ def generate_parallel(config, checkpoint, output, games, workers, seed=None, min
             initializer=_init_actor,
             initargs=(config.to_dict(), server.channels, version),
         ) as pool:
+            server.update_coreml_tail(games)
             for i in range(games):
                 future = pool.submit(_actor_game_task, output, selfplay_game_seed(base_seed, i),
                                      min_moves, score_utility, selfplay_policy, True)
                 futures[future] = i
-            for future in as_completed(futures):
+            for completed, future in enumerate(as_completed(futures), 1):
+                server.update_coreml_tail(games - completed)
                 index = futures[future]
                 paths, events = future.result()
                 results[index] = paths

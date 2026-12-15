@@ -274,3 +274,56 @@ def test_bulk_and_independent_rpc_share_pipes_without_misrouting():
             assert values['gpu'][0]['policy_logits'][0, 0] == 3
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize('phase', ['selfplay', 'evaluation'])
+def test_coreml_final_game_skips_collection_once(phase):
+    provider = DeviceProvider()
+    provider.backend = 'coreml'
+    events = []
+    with InferenceServer({'model': provider}, 4, multiprocessing.get_context('spawn'),
+                         16, 60000, report=events.append, phase=phase) as server:
+        server.update_coreml_tail(2)
+        assert server.max_wait == 60
+        server.update_coreml_tail(1)
+        server.update_coreml_tail(1)
+        assert server.max_wait == 0
+        np.testing.assert_array_equal(client(server, 0).evaluate_arrays(*arrays([3]))[1], [3])
+    assert events == [{'event': phase + '_tail_batching', 'pending_games': 1,
+                       'inference_wait_ms': 0.0}]
+
+
+def test_coreml_tail_does_not_override_torch_wait():
+    with InferenceServer({'model': ArrayEvaluator()}, 4, multiprocessing.get_context('spawn'),
+                         16, 12) as server:
+        server.update_coreml_tail(1)
+        assert server.max_wait == pytest.approx(.012)
+
+
+def test_single_ane_dispatches_physical_batch_before_aggregate_limit():
+    provider = ArrayEvaluator()
+    provider.backend = 'coreml'
+    provider.coreml = SimpleNamespace(batch_size=16, stats=lambda: {})
+    with InferenceServer({'model': provider}, 4, multiprocessing.get_context('spawn'),
+                         256, 60000) as server:
+        result = client(server, 0).evaluate_arrays(*arrays(range(16)))
+        np.testing.assert_array_equal(result[1], range(16))
+        assert provider.batches == [16]
+
+
+def test_dual_coreml_full_request_can_pass_collecting_model_without_mixing():
+    providers = {'candidate': DeviceProvider(), 'baseline': DeviceProvider(ArrayEvaluator(100),
+                                                                          ArrayEvaluator(100))}
+    for provider in providers.values():
+        provider.backend = 'coreml'
+    with InferenceServer(providers, 4, multiprocessing.get_context('spawn'), 16, 60000) as server:
+        # Send in FIFO order. Client 0 cannot finish until client 2 fills its batch.
+        server.requests.put((0, 1, 'candidate', *arrays([7])))
+        result = client(server, 1, 'baseline').evaluate_arrays(*arrays(range(16)))
+        np.testing.assert_array_equal(result[1], np.arange(16) + 100)
+        result = client(server, 2, 'candidate').evaluate_arrays(*arrays(range(15)))
+        np.testing.assert_array_equal(result[1], range(15))
+        key, sequence, outputs, error = server.responses[0].get(timeout=5)
+        assert (key, sequence, error) == ('candidate', 1, None)
+        np.testing.assert_array_equal(outputs[1], [7])
+    assert server.stats()['candidate']['cross_client_batches'] == 1

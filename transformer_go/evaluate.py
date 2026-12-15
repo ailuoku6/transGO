@@ -385,6 +385,8 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
             while pending:
                 # Once every game is submitted, this count can only decrease.
                 # Count unfinished futures, including games blocked on inference.
+                if next_submit == games:
+                    server.update_coreml_tail(len(pending))
                 if (server.cuda_process and server.max_wait > 0 and next_submit == games
                         and len(pending) <= config.cuda.evaluation_zero_wait_max_games):
                     server.max_wait = 0.0

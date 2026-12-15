@@ -288,6 +288,7 @@ def test_parallel_selfplay_and_evaluation_use_parent_coreml(stub_coreml, tmp_pat
                               evaluator_options=options, report=events.append)
     assert len(paths) == 2 and stub_coreml
     assert events[-1]["backend"] == "coreml"
+    assert [e["pending_games"] for e in events if e.get("event") == "selfplay_tail_batching"] == [1]
     result = evaluate_parallel(config, checkpoint, checkpoint, games=2, workers=2,
                                max_moves=8, evaluator_options=options, report=lambda _: None)
     assert result["played"] == 2

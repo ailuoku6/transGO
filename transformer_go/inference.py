@@ -119,6 +119,8 @@ class InferenceServer:
         self.cuda_batching = any(getattr(e, "cuda", None) is not None for e in evaluators.values())
         self.shared_slots = None
         self._shared_pending = {}
+        self.coreml_batching = bool(evaluators) and all(
+            getattr(e, 'backend', None) == 'coreml' for e in evaluators.values())
         if shared_memory is None:
             shared_memory = any(getattr(getattr(getattr(e, 'cuda', None), 'settings', None),
                                         'shared_memory', False) for e in evaluators.values())
@@ -174,6 +176,17 @@ class InferenceServer:
         self._stats = defaultdict(lambda: {"requests": 0, "calls": 0, "positions": 0,
                                            "max_batch_size": 0, "cross_client_batches": 0,
                                            "forward_seconds": 0.0, "batch_histogram": Counter()})
+
+    def update_coreml_tail(self, remaining):
+        """Only count games once no more can be submitted to these workers."""
+        if not self.coreml_batching or self.max_wait <= 0 or remaining != 1:
+            return
+        # Each game has one synchronous request. No other client can fill
+        # a partial batch after the penultimate game exits.
+        self.max_wait = 0.0
+        if self.report is not None:
+            self.report({"event": f"{self.phase}_tail_batching", "pending_games": remaining,
+                         "inference_wait_ms": 0.0})
 
     @property
     def channels(self):
@@ -329,6 +342,12 @@ class InferenceServer:
                     # window once a compatible batch is already full.
                     if self.cuda_batching and max(rows.values()) >= self.max_batch_size:
                         break
+                    if self.coreml_batching:
+                        # Single ANE invokes the same physical model repeatedly
+                        # for a larger aggregate. A full bucket needs no padding.
+                        cap = min(self.max_batch_size, self.evaluators[first[2]].coreml.batch_size)
+                        if rows[(first[2], first[3].shape[1:])] % cap == 0:
+                            break
                     try:
                         remaining = deadline - time.monotonic()
                         request = (self._get_request(timeout=remaining) if remaining > 0
@@ -495,9 +514,15 @@ class InferenceServer:
                                         or time.monotonic() - arrived >= self.max_wait):
                             selections[device] = indices
                             batches[device] = [pending[i][0] for i in indices]
-                    # Each worker has only one request in flight. If all are
-                    # waiting here, no extra request can fill this batch until
-                    # one finishes; do not spend the batching window idle.
+                    # Dual Core ML has identical per-device caps. While the
+                    # oldest partial group is collecting, let a full request
+                    # run without resetting the older group's deadline.
+                    if not batches and self.coreml_batching and len(pending) > 1:
+                        for i, (request, _) in enumerate(pending):
+                            if len(request[3]) == self.max_batch_size:
+                                selections = {d: [i] for d in self.device_batch_sizes}
+                                batches = {d: [request] for d in self.device_batch_sizes}
+                                break
                     if not batches:
                         if all(len(first[3]) > cap for cap in self.device_batch_sizes.values()):
                             raise ValueError('request exceeds all device batch limits')
@@ -510,6 +535,7 @@ class InferenceServer:
                         self.device_waits += dispatch_wait is not None
                         break
                     batch = batches[device]
+                    model_key = batch[0][2]
                     selected = set(selections[device])
                     pending = [r for i, r in enumerate(pending) if i not in selected]
                     began = time.perf_counter()
@@ -522,12 +548,12 @@ class InferenceServer:
                     else:
                         features = batch[0][3] if len(batch) == 1 else np.concatenate([r[3] for r in batch])
                         legal = batch[0][4] if len(batch) == 1 else np.concatenate([r[4] for r in batch])
-                        future = executor.submit(self._device_evaluators[device][identity[0]].evaluate_arrays, features, legal)
+                        future = executor.submit(self._device_evaluators[device][model_key].evaluate_arrays, features, legal)
                     self.overlap_dispatches += bool(inflight)
                     inflight[device] = (future, batch, began)
                     future.add_done_callback(lambda _: inbox.put(('ready', None)))
                     self.device_calls[device] += 1
-                    self._model_device_calls[identity[0]][device] += 1
+                    self._model_device_calls[model_key][device] += 1
                 now = time.monotonic()
                 if self.report is not None and now - last_report >= 30:
                     self.report({"event": "inference_progress", "phase": self.phase,

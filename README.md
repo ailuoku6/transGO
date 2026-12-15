@@ -69,6 +69,8 @@ Core ML 推理默认 `--coreml-execution dual`：GPU（`CPU_AND_GPU`）使用独
 
 双设备调度使用请求/完成事件唤醒（`scheduler_wakeup=request-or-completion-event`），不再每轮等待 0.5 ms 轮询。所有 worker 都已有未完成请求时，已有尾批直接获得派发资格；其他情况下仍遵守 `--inference-wait-ms` 合批窗口。单请求派发复用收到的数组，多个请求才拼接。此改动保持模型键隔离和 16/16 上限，不改变搜索预算或晋级规则。新启动的进程生效，运行中的训练不会热更新；本轮队列模拟验证不代表真实 GPU/NPU 或完整对局提速。
 
+Core ML 并行自博弈和评估在只剩最后一局时停止等待合批，日志会记录 `selfplay_tail_batching` 或 `evaluation_tail_batching`。双设备模式中，如果队首小请求还在等待合批，后面已满的单个请求可以先发到空闲设备，队首的等待期限保持不变。单 ANE 模式中，首组请求凑齐完整物理批次后立即派发。以上调度随新进程自动生效，无需调整搜索预算、训练参数或评估频率。
+
 设备选择默认使用预计完成时间（`device_selection=estimated-completion-time`）：按当前模型、棋盘及物理 batch 的预热耗时初始化，之后用实际预测耗时更新。两设备空闲时优先预计更快的设备；待处理请求超过一个批次时保持双设备并行。只剩一个待处理批次时，仅在“快设备剩余时间＋该批预测时间”更短的情况下等待；完成事件或预计完成时刻都会唤醒，超过原估计则立即使用空闲设备。`server_device_waits` 记录选择等待的次数，不是节省时间。缺少有效估计时沿用设备顺序且不主动等待。保持六头导出；新启动或正常续训进程自动使用此策略，运行中的进程不热更新。
 
 C++ MCTS 对内置 `Evaluator` / `RemoteEvaluator` 直接组装连续 features/legal 数组，复用节点已计算的落子合法性，避免逐叶棋盘复制、重复合法着计算和 Python 堆叠。网络 mask 仍保留规则允许的 pass；`min_moves` 只作用于搜索选择。自定义棋盘回调保持兼容，只有显式声明 `native_array_protocol=True` 且提供 `evaluate_arrays` 才进入数组路径。此优化不改变模型、400 次搜索预算或 16/16 调度；CPU 基准使用模拟网络，不能等同于实际 GPU/NPU 对局加速。
