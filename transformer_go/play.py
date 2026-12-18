@@ -132,7 +132,7 @@ class PlayService:
         started = time.perf_counter()
         result = search(self.board, self.evaluator, self.search_config,
                         seed=int(self.rng.integers(2**31)), score_utility=0.05, session=self.session)
-        action = choose_action(result["policy"], 0, self.rng)
+        action = choose_action(result.get("decision_policy", result["policy"]), 0, self.rng)
         self._apply(action, "engine")
         details = {"action": action, "coordinate": to_coord(action, self.board.size),
                    "visits": int(result["visits"][action]), "simulations": int(result["simulations"]),
@@ -203,7 +203,7 @@ class PlayService:
                                   seed=int(self.rng.integers(2**31)), score_utility=0.05)
         visits = np.asarray(result["visits"], dtype=np.int64)
         policy = np.asarray(result["policy"], dtype=np.float64)
-        ranked = np.argsort(visits)[::-1][:5]
+        ranked = np.argsort(result.get("decision_policy", visits))[::-1][:5]
         return {"suggestions": [{"action": int(action), "coordinate": to_coord(int(action), self.board.size),
                                  "visits": int(visits[action]), "policy": float(policy[action])}
                                 for action in ranked if visits[action] > 0],

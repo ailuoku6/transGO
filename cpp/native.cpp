@@ -156,6 +156,27 @@ public:
         return out;
     }
 
+    // Read-only diagnostics on actual game states, independent of model features.
+    std::vector<int> capture_actions() const {
+        std::vector<int> out;
+        for(int p=0; p<size*size; ++p)
+            if(cells[p]==0 && kboard.wouldBeCapture(action_loc(p), kata_player(to_play)) && legal(p))
+                out.push_back(p);
+        return out;
+    }
+
+    bool last_move_atari() const {
+        if(last_move<0 || last_move>=size*size) return false;
+        const ::Loc l=action_loc(last_move);
+        if(kboard.colors[l]!=kata_player(-to_play)) return false;
+        for(int i=0; i<4; ++i) {
+            const ::Loc m=l+kboard.adj_offsets[i];
+            if(kboard.colors[m]==kata_player(to_play) && kboard.getNumLiberties(m)==1)
+                return true;
+        }
+        return false;
+    }
+
     GoBoard play(int action) const {
         if (!legal(action)) throw std::invalid_argument("illegal move");
         GoBoard out = *this;
@@ -291,7 +312,7 @@ public:
 
     // Reconstruct tactical hints from the canonical current-player planes.
     // Full game legality (including superko) remains authoritative in plane 16.
-    static py::array_t<float> tactical(py::array_t<float,py::array::c_style | py::array::forcecast> input) {
+    static py::array_t<float> tactical(py::array_t<float,py::array::c_style | py::array::forcecast> input, bool move_hints) {
         if(input.ndim()!=4 || input.shape(1)!=21 || input.shape(2)!=input.shape(3) ||
            input.shape(2)<2 || input.shape(2)>::Board::MAX_LEN)
             throw std::invalid_argument("expected B,21,N,N");
@@ -313,7 +334,7 @@ public:
             for(int p=0;p<area;++p) {
                 ::Loc l=loc(p);
                 if(b.colors[l]==::C_EMPTY) {
-                    if(src[16*area+p]) {
+                    if(move_hints && src[16*area+p]) {
                         dst[27*area+p]=b.wouldBeCapture(l,::P_BLACK);
                         dst[28*area+p]=b.wouldBeKoCapture(l,::P_BLACK);
                     }
@@ -329,7 +350,7 @@ public:
                     moves.clear();
                     flag=libs==1 ? copy.searchIsLadderCaptured(l,true,buf) :
                         copy.searchIsLadderCapturedAttackerFirst2Libs(l,buf,moves);
-                    if(flag && b.colors[l]==::C_WHITE && libs==2)
+                    if(move_hints && flag && b.colors[l]==::C_WHITE && libs==2)
                         for(auto m:moves) {
                             int a=::Location::getY(m,n)*n+::Location::getX(m,n);
                             if(a>=0 && a<area && src[16*area+a]) dst[30*area+a]=1.f;
@@ -338,7 +359,7 @@ public:
                 dst[29*area+p]=flag;
                 // Signed tactical move hint: +1 attacks, -1 escapes. Search on
                 // a copy, never mutate the board used to derive later hints.
-                if(b.colors[l]==::C_BLACK && (flag || libs==1)) {
+                if(move_hints && b.colors[l]==::C_BLACK && (flag || libs==1)) {
                     for(int j=0;j<4;++j) {
                         ::Loc m=l+b.adj_offsets[j];
                         if(b.colors[m]!=::C_EMPTY) continue;
@@ -495,8 +516,14 @@ class Search {
         n->base_priors=n->priors;
         n->expanded=true;
     }
-    Path select(Node& root, int min_moves) {
+    Path select(Node& root, int min_moves, int forced=-1) {
         Path path{&root}; Node* n=&root;
+        // Opening rounds prescribe only the root edge. Keep batched PUCT below it.
+        if(forced>=0) {
+            auto& child=root.children[forced];
+            if(!child) child=std::make_unique<Node>(root.board.play(forced),min_moves);
+            n=child.get();path.push_back(n);
+        }
         while(n->expanded && !n->board.terminal()) {
             int best=-1;double best_score=-1e100;
             double total=std::sqrt(static_cast<double>(n->visits+n->virtual_visits+1));
@@ -546,10 +573,10 @@ public:
     }
     py::dict run(const GoBoard& board,py::function evaluator,int simulations=200,int batch_size=16,
                  double alpha=0.15,double epsilon=0.0,int min_moves=0,double score_utility=0.0,bool reuse=false,
-                 bool shaped_noise=false,bool policy_correction=false) {
+                 bool shaped_noise=false,bool policy_correction=false,py::object schedule=py::none()) {
         try {
             return run_impl(board,evaluator,simulations,batch_size,alpha,epsilon,min_moves,score_utility,reuse,
-                            shaped_noise,policy_correction);
+                            shaped_noise,policy_correction,schedule);
         } catch(...) {
             // Failed callbacks may leave reservations or partially backed-up
             // batches. Discard all of them before the next request.
@@ -559,11 +586,11 @@ public:
 private:
     py::dict run_impl(const GoBoard& board,py::function evaluator,int simulations,int batch_size,
                      double alpha,double epsilon,int min_moves,double score_utility,bool reuse,
-                     bool shaped_noise,bool policy_correction) {
+                     bool shaped_noise,bool policy_correction,const py::object& schedule) {
         if(board.terminal() || simulations<1 || batch_size<1 || min_moves<0 || !std::isfinite(alpha) || !std::isfinite(epsilon) ||
            !std::isfinite(score_utility) || alpha<=0 || epsilon<0 || epsilon>1 || score_utility<0)
             throw std::invalid_argument("invalid search request");
-        if(!reuse || !tree || !tree->board.same_state(board) ||
+        if(!schedule.is_none() || !reuse || !tree || !tree->board.same_state(board) ||
            !tree_evaluator.is(evaluator) || tree_min_moves!=min_moves || tree_score_utility!=score_utility) {
             tree=std::make_unique<Node>(board,min_moves);
             tree_evaluator=evaluator;
@@ -654,12 +681,34 @@ private:
         int done=reused;
         long long depth_sum=0;
         int max_depth=0;
+        std::vector<int> round;
+        size_t cursor=0;
         while(done<simulations) {
             const int before=done;
             std::vector<Path> paths;
             int target=std::min(batch_size,simulations-done);
+            if(!schedule.is_none()) {
+                if(cursor==round.size()) {
+                    // Rank only after all reservations from the previous round have backed up.
+                    std::vector<double> q(root.children.size(),0);
+                    for(size_t a=0;a<q.size();++a) {
+                        const auto& child=root.children[a];
+                        if(child && child->visits) q[a]=-child->value_sum/child->visits;
+                    }
+                    round=schedule(root.priors,q,simulations-done).cast<std::vector<int>>();
+                    if(round.empty() || round.size()>static_cast<size_t>(simulations-done))
+                        throw std::invalid_argument("invalid opening round budget");
+                    for(int a:round)
+                        if(a<0 || a>=static_cast<int>(root.legal.size()) || !root.legal[a])
+                            throw std::invalid_argument("illegal scheduled action");
+                    cursor=0;
+                }
+                target=std::min(target,static_cast<int>(round.size()-cursor));
+            }
             for(int i=0;i<target;++i) {
-                Path path=select(root,min_moves);if(path.empty()) break;
+                Path path=select(root,min_moves,schedule.is_none() ? -1 : round[cursor]);
+                if(path.empty()) break;
+                if(!schedule.is_none()) ++cursor;
                 int depth=static_cast<int>(path.size())-1;
                 depth_sum+=depth;
                 max_depth=std::max(max_depth,depth);
@@ -690,6 +739,8 @@ private:
         py::dict result;result["visits"]=visits;result["policy"]=policy;
         result["selection_weights"]=weights;result["selection_policy"]=selection_policy;
         result["action_values"]=action_values;result["root_priors"]=root.priors;
+        // Legal, normalized policy before root exploration noise.
+        result["base_priors"]=root.base_priors;
         result["new_depth_sum"]=depth_sum;
         result["new_max_depth"]=max_depth;
         result["win_value"]=root.win_sum/root.visits;
@@ -702,7 +753,7 @@ private:
 
 PYBIND11_MODULE(_native,m) {
     m.doc()="C++17 KataGo BoardHistory rules and batched PUCT search";
-    m.def("tactical_features",&GoBoard::tactical);
+    m.def("tactical_features",&GoBoard::tactical,py::arg("input"),py::arg("move_hints")=true);
     py::class_<GoBoard>(m,"Board")
         .def(py::init<int,double,std::string>(),py::arg("size")=9,py::arg("komi")=7.5,
              py::arg("rules")="chinese-area-psk")
@@ -714,6 +765,8 @@ PYBIND11_MODULE(_native,m) {
         .def_property_readonly("cells",[](const GoBoard& b){return b.cells;})
         .def_static("from_position",&GoBoard::from_position,py::arg("size"),py::arg("komi"),
                     py::arg("cells"),py::arg("to_play")=1,py::arg("rules")="chinese-area-psk")
+        .def("capture_actions",&GoBoard::capture_actions)
+        .def("last_move_atari",&GoBoard::last_move_atari)
         .def("play",&GoBoard::play).def("legal",&GoBoard::legal).def("legal_mask",&GoBoard::legal_mask)
         .def("terminal",&GoBoard::terminal).def("score",&GoBoard::score).def("result",&GoBoard::result)
         .def("no_result",&GoBoard::no_result)
@@ -729,7 +782,7 @@ PYBIND11_MODULE(_native,m) {
         .def("run",&Search::run,py::arg("board"),py::arg("evaluator"),py::arg("simulations")=200,
              py::arg("batch_size")=16,py::arg("alpha")=0.15,py::arg("epsilon")=0.0,
              py::arg("min_moves")=0,py::arg("score_utility")=0.0,py::arg("reuse")=false,
-             py::arg("shaped_noise")=false,py::arg("policy_correction")=false);
+             py::arg("shaped_noise")=false,py::arg("policy_correction")=false,py::arg("schedule")=py::none());
     m.def("shaped_dirichlet_alphas",&shaped_dirichlet_alphas,
           py::arg("priors"),py::arg("legal"),py::arg("concentration")=10.83);
     m.def("corrected_selection_weights",&corrected_selection_weights,

@@ -22,6 +22,7 @@ def extend_network(payload, saved, config):
     if old.pooling != new.pooling and old.pooling != "mean":
         raise ValueError("cannot drop a trained pooling projection")
     old_net = PolicyValueNet(old)
+    old.move_hints = new.move_hints
     old.channels, old.pooling, old.sparse_local = new.channels, new.pooling, new.sparse_local
     if old != new:
         raise ValueError("incompatible backbone")
@@ -83,6 +84,7 @@ def migrate(path, target, expected, config, step=None):
                   "validation_positions", "consistency_weight"):
         setattr(saved.train, field, getattr(config.train, field))
     for field in ("staged_value","value_temperatures","fast_probability","fast_visits","winning_pass",
+                  "opening_halving", "random_opening_probability",
                   "tail_passes","tail_margin","tail_fast_probability","fork_probability","fpu_reduction","score_scale","relative_score"):
         setattr(saved.search, field, getattr(config.search, field))
     if saved.model != config.model:

@@ -127,6 +127,13 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                          min_moves=min_moves, score_utility=score_utility, selfplay_policy=selfplay_policy)
         phase_seconds["selfplay"] = time.perf_counter() - phase_started
         phase_started = time.perf_counter()
+        style = None
+        if config.train.monitor_style:
+            from .style import write_selfplay_style
+            style = write_selfplay_style(root, index, new_paths)
+            report({"event": "selfplay_style", "iteration": index, **style})
+            phase_seconds["style"] = time.perf_counter() - phase_started
+            phase_started = time.perf_counter()
         validation = None
         if config.train.validation_positions:
             from .validation import validate_games
@@ -202,6 +209,8 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                   "inference_wait_ms": inference_wait_ms, "tree_reuse": config.search.reuse_tree(score_utility),
                   "phase_seconds": phase_seconds, "selfplay_inference": selfplay_inference,
                   "iteration_seconds": time.perf_counter() - iteration_started}
+        if style is not None:
+            record["style"] = style
         if validation is not None:
             record["validation"] = validation
         record["sampling"] = training.get("sampling")

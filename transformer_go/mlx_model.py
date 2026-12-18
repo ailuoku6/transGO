@@ -15,6 +15,7 @@ class MLXTrainingNetwork:
         self.mx, self.size, self.config = mx, size, model.config
         with torch.no_grad():
             coords, mask = model._geometry(torch.zeros(1, model.config.channels, size, size))
+        self.input_mask = None if model.input_mask is None else mx.array(model.input_mask.cpu().numpy())
         if model.config.sparse_local:
             self.indices = mx.array(model._indices.cpu().numpy().astype(np.int32))
             self.valid = mx.array(model._valid.cpu().numpy())
@@ -31,6 +32,8 @@ class MLXTrainingNetwork:
         def linear(x, name): return x @ p[name + '.weight'].T + p[name + '.bias']
         def norm(x, name): return mx.fast.layer_norm(x, p[name + '.weight'], p[name + '.bias'], eps=1e-5)
         def silu(x): return x * mx.sigmoid(x)
+        if self.input_mask is not None:
+            features = features * self.input_mask
         x = mx.conv2d(features.transpose(0, 2, 3, 1), p['stem.weight'].transpose(0, 2, 3, 1), padding=1)
         x = (x + p['stem.bias']).reshape(b, t - 1, d) + self.coords @ p['position.weight'].T
         x = mx.concatenate((x, mx.broadcast_to(p['pass_token'], (b, 1, d))), axis=1)

@@ -14,12 +14,16 @@ class ModelConfig:
     global_every: int = 2
     pooling: str = "mean"
     sparse_local: bool = False
+    # Zero planes 27, 28 and 30 together, retaining tactical state planes.
+    move_hints: bool = True
 
     def __post_init__(self):
         if self.width < 8 or self.heads < 1 or self.width % self.heads:
             raise ValueError("width must be divisible by heads")
         if self.layers < 1 or self.window < 1 or self.window % 2 == 0 or self.global_every < 1:
             raise ValueError("invalid Transformer configuration")
+        if type(self.move_hints) is not bool:
+            raise ValueError("move_hints must be boolean")
         if self.channels not in (21, 31):
             raise ValueError("expected 21 base or 31 tactical channels")
         if self.pooling not in ("mean", "mean_max", "attention") or type(self.sparse_local) is not bool:
@@ -47,6 +51,8 @@ class SearchConfig:
     tail_margin: float = 40.
     tail_fast_probability: float = .8
     fork_probability: float = 0.
+    opening_halving: bool = False
+    random_opening_probability: float = 0.
 
     @property
     def calibration(self):
@@ -56,14 +62,16 @@ class SearchConfig:
         return not (self.relative_score and score_utility > 0)
 
     def __post_init__(self):
-        if (type(self.winning_pass) is not bool or type(self.relative_score) is not bool or type(self.tail_passes) is not int or self.tail_passes < 0
+        if (type(self.opening_halving) is not bool or type(self.winning_pass) is not bool or type(self.relative_score) is not bool or type(self.tail_passes) is not int or self.tail_passes < 0
                 or not isinstance(self.value_temperatures, list) or len(self.value_temperatures) != 3
                 or not all(type(v) in (int, float) and math.isfinite(v) and v>0 for v in self.value_temperatures)
                 or not all(type(v) in (int, float) and math.isfinite(v) for v in
                            (self.fpu_reduction, self.score_scale, self.tail_margin, self.fork_probability,
-                            self.tail_fast_probability))
+                            self.tail_fast_probability, self.random_opening_probability))
                 or (self.fpu_reduction < 0 and self.fpu_reduction != -1)
                 or min(self.score_scale, self.tail_margin)<0 or not 0 <= self.fork_probability <= 1
+                or not 0 <= self.random_opening_probability <= 1
+                or self.random_opening_probability + self.fork_probability > 1
                 or not 0 <= self.tail_fast_probability <= 1):
             raise ValueError("invalid search experiment settings")
         if (type(self.staged_value) is not bool or isinstance(self.fast_probability, bool)
@@ -102,9 +110,12 @@ class TrainConfig:
     future_weight: float = 0.
     future_steps: list[int] = field(default_factory=lambda: [8, 32, 64])
     validation_positions: int = 0
+    monitor_style: bool = False
     consistency_weight: float = 0.
 
     def __post_init__(self):
+        if type(self.monitor_style) is not bool:
+            raise ValueError("monitor_style must be boolean")
         if (not all(type(n) is int and n>=0 for n in (self.outcome_per_phase, self.validation_positions))
                 or not isinstance(self.future_steps, list) or not self.future_steps
                 or not all(type(n) is int and n>0 for n in self.future_steps)
@@ -199,6 +210,8 @@ class Config:
     def __post_init__(self):
         if self.train.consistency_weight and self.rules != "chinese-area-psk":
             raise ValueError("ownership consistency requires chinese-area-psk")
+        if (self.search.opening_halving or self.search.random_opening_probability) and self.board_size != 19:
+            raise ValueError("opening experiments require 19x19")
         if self.search.staged_value and self.board_size != 19:
             raise ValueError("staged value calibration requires 19x19")
         if not 2 <= self.board_size <= 19:
@@ -229,4 +242,5 @@ def training_configs_match(saved: Config, requested: Config) -> bool:
     for raw in (left, right):
         raw.pop("device")
         raw.pop("cuda")
+        raw["train"].pop("monitor_style")
     return left == right

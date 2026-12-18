@@ -351,10 +351,12 @@ class ReplayWindow:
         self.outcome_cap = 0
         self.outcome_counts = {}
         self.channels = 21
+        self.move_hints = True
         self.draw_counts = np.zeros(len(chunks), dtype=np.int64)
 
     def configure_training(self, config):
         self.channels = config.model.channels
+        self.move_hints = config.model.move_hints
         self.outcome_cap = config.train.outcome_per_phase
         if config.train.future_weight:
             for chunk in self.chunks:
@@ -397,7 +399,7 @@ class ReplayWindow:
             batch["outcome_weight"] = weights
         if self.channels == 31:
             from ._native import tactical_features
-            batch["features"] = tactical_features(batch["features"])
+            batch["features"] = tactical_features(batch["features"], self.move_hints)
         return batch
 
     def _stratified_indices(self, rng, count):

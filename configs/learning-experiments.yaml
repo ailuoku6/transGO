@@ -22,22 +22,28 @@ attention: {model: {pooling: attention}}
 mean-max: {model: {pooling: mean_max}}
 sparse: {model: {sparse_local: true}}
 consistency: {train: {consistency_weight: 1.0}}
+opening-search: {search: {opening_halving: true}, train: {monitor_style: true}}
+opening-prefix: {search: {random_opening_probability: 0.1}, train: {monitor_style: true}}
 combined:
   search:
     winning_pass: true
     staged_value: true
     value_temperatures: [3.25, 1.75, 1.0]
     fpu_reduction: 0.2
-    score_scale: 40
+    score_scale: 0
     fast_probability: 0.2
     tail_passes: 5
     fork_probability: 0.2
+    opening_halving: true
+    random_opening_probability: 0.1
   train:
+    monitor_style: true
     score_weight: 0.10
     outcome_per_phase: 3
     future_weight: 0.25
     consistency_weight: 1.0
   model:
     channels: 31
+    move_hints: false
     pooling: attention
     sparse_local: true

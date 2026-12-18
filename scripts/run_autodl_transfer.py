@@ -178,11 +178,14 @@ def compatible_search(settings, config, score_utility):
             or settings.get("tree_reuse", True) != search.reuse_tree(score_utility)):
         return False
     if "search_options" in settings:
-        return settings["search_options"] == config.to_dict()["search"]
+        options = settings["search_options"]
+        return isinstance(options, dict) and {
+            "opening_halving": False, "random_opening_probability": 0., **options
+        } == config.to_dict()["search"]
     # Older SGFs predate these switches and cannot certify a non-default run.
     defaults = SearchConfig()
     return all(getattr(search, k) == getattr(defaults, k) for k in
-               ("value_temperatures", "winning_pass", "fpu_reduction", "score_scale", "relative_score"))
+               ("value_temperatures", "winning_pass", "fpu_reduction", "score_scale", "relative_score", "opening_halving"))
 
 
 def recoverable_prefix(directory, config, args, seed, candidate_name, baseline_name):

@@ -81,7 +81,7 @@ class Evaluator:
     def predict_arrays(self, features, legal, *, search_only=False):
         if getattr(getattr(self.model, "config", None), "channels", 21) == 31 and features.shape[1] == 21:
             from ._native import tactical_features
-            features = tactical_features(features)
+            features = tactical_features(features, self.model.config.move_hints)
         if self.coreml is None:
             self.model.eval()
             features = torch.from_numpy(features).to(self.device)
@@ -207,11 +207,18 @@ def search(board: Board, evaluator, config: SearchConfig, seed=0, noise=False, m
                     new_simulations=1, reused_simulations=0, new_depth_sum=1, new_max_depth=1, proven_pass=True)
     tree = (new_tree(config, seed) if session is None
             else session.prepare(config, seed))
-    return tree.run(
+    schedule = None
+    if (config.opening_halving and board.size == 19 and board.move_number == 0
+            and config.simulations >= 55 and not any(board.cells)):
+        from .opening import OpeningRounds
+        schedule = OpeningRounds(seed)
+    result = tree.run(
         board, evaluator, config.simulations, config.batch_size,
         config.dirichlet_alpha, config.dirichlet_epsilon if noise else 0.0, min_moves, score_utility,
-        reuse=session is not None, shaped_noise=shaped_noise, policy_correction=policy_correction,
+        reuse=session is not None, shaped_noise=shaped_noise, policy_correction=policy_correction and schedule is None,
+        **({"schedule": schedule} if schedule is not None else {}),
     )
+    return schedule.finish(result) if schedule is not None else result
 
 
 def choose_action(policy, temperature: float, rng: np.random.Generator) -> int:

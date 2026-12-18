@@ -88,7 +88,7 @@ class ExportNetwork(nn.Module):
 
     def forward(self, features):
         batch = self.batch_size
-        x = self.net.stem(features).flatten(2).transpose(1, 2) + self.position
+        x = self.net.stem(self.net.masked_features(features)).flatten(2).transpose(1, 2) + self.position
         x = torch.cat([x, self.net.pass_token.expand(batch, -1, -1)], dim=1)
         for index, block in enumerate(self.net.blocks):
             h = block.norm1(x)
@@ -157,7 +157,7 @@ class CoreMLBackend:
         metadata = {"export_version": EXPORT_VERSION, "model": asdict(model.config),
                     "torch": str(torch.__version__), "coremltools": self.ct.__version__,
                     "batch_size": batch_size}
-        for key, default in (("pooling", "mean"), ("sparse_local", False)):
+        for key, default in (("pooling", "mean"), ("sparse_local", False), ("move_hints", True)):
             if metadata["model"].get(key) == default:
                 metadata["model"].pop(key)
         # Keep the original explicit graph's identity so its existing cache remains usable.

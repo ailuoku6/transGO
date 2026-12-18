@@ -5,6 +5,8 @@ import numpy as np
 from ._native import Board
 from .search import search, choose_action, SearchSession
 from .data import write_shard
+from .style import GameStyle
+from .opening import random_opening
 from .sgf import dumps, parse
 from .exploration import validate_profile, selfplay_temperature, exploration_settings
 from .seed_ledger import reserve_seed_block
@@ -75,7 +77,7 @@ def fork_opening(config, directory, seed):
             continue
         with np.load(path.with_suffix(".npz"), allow_pickle=False) as z:
             meta = json.loads(str(z["metadata"]))
-        if (meta["source"] != "selfplay" or meta["seed"] >= cutoff or meta.get("fork_parent")
+        if (meta["source"] != "selfplay" or meta["seed"] >= cutoff or meta.get("prefix_moves") or meta.get("fork_parent")
                 or meta["board_size"] != config.board_size or meta["rules"] != config.rules
                 or meta["komi"] != config.komi or meta["moves"] < 8):
             continue
@@ -102,6 +104,9 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
               score_utility=0.0, selfplay_policy="katago", *, opening=(), parent=None):
     validate_min_moves(config.board_size, min_moves, max_moves)
     validate_profile(selfplay_policy)
+    opening_kind = None
+    if not opening and not parent:
+        opening, opening_kind = random_opening(config, seed)
     rng = np.random.default_rng(seed)
     board = Board(config.board_size, config.komi, config.rules)
     records, actions = [], list(opening)
@@ -109,6 +114,7 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
     for action in opening:
         board = board.play(action)
         budget.after_move(board)
+    style = GameStyle() if config.train.monitor_style else None
     wins = []
     tail_moves = proven = new_visits = 0
     session = SearchSession()
@@ -124,6 +130,8 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
         in_tail = budget.active
         probability = config.search.tail_fast_probability if in_tail else config.search.fast_probability
         cheap = bool(probability and rng.random() < probability)
+        if t == 0 and config.search.opening_halving:
+            cheap = False  # Keep the full budget and a supervised empty-board target.
         tail_moves += int(in_tail)
         weights.append(0.0 if cheap else 1.0)
         result = search(board, evaluator, fast if cheap else config.search, seed=int(rng.integers(2**31)), noise=True,
@@ -137,7 +145,7 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
         new_visits += result.get("new_simulations", result["simulations"])
         temperature = selfplay_temperature(t, board.size, selfplay_policy, config.search.temperature_moves)
         target = np.asarray(result["selection_policy"], dtype=np.float64)
-        action = choose_action(target, temperature, rng)
+        action = choose_action(result.get("decision_policy", target), temperature, rng)
         tail = np.asarray(result["visits"]) == 1
         raw_tail_mass.append(float(np.asarray(result["policy"])[tail].sum()))
         target_tail_mass.append(float(target[tail].sum()))
@@ -147,7 +155,9 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
         # Temperature affects actual moves only; do not sharpen the training target.
         records.append((board.features(), board.legal_mask(), target, board.to_play))
         actions.append(action)
-        board = board.play(action)
+        previous, board = board, board.play(action)
+        if style is not None:
+            style.observe(previous, board, result)
         budget.after_move(board)
         session.advance(action)
         if board.terminal():
@@ -182,8 +192,14 @@ def play_game(config, evaluator, seed, model_version="untrained", max_moves=None
                                         "mean_raw_single_visit_mass": float(np.mean(raw_tail_mass)),
                                         "mean_target_single_visit_mass": float(np.mean(target_tail_mass))},
             "early_forced_passes": early_forced_passes}
-    if parent:
-        meta.update(fork_parent=parent, prefix_moves=len(opening))
+    if style is not None:
+        meta["style"] = style.finish(winner)
+    if opening:
+        meta["prefix_moves"] = len(opening)
+        if parent:
+            meta["fork_parent"] = parent
+        else:
+            meta["opening_kind"] = opening_kind or "fixed"
     meta.update(tail_moves=tail_moves, proven_passes=proven, new_visits=new_visits)
     if config.train.future_weight:
         data["future_wdl"] = future_targets(np.asarray(wins), np.array([r[3] for r in records]),
@@ -227,10 +243,12 @@ def generate(config, evaluator, directory, games=1, seed=None, model_version="un
         path = write_shard(directory, data, meta)
         path.with_suffix(".sgf").write_text(sgf)
         completed.append(path)
-        report({"event": "game_completed", "path": str(path), "moves": meta["moves"],
+        report({**({"style": meta["style"]} if "style" in meta else {}),
+                "event": "game_completed", "path": str(path), "moves": meta["moves"],
                 "score_black": meta["score_black"], "min_moves": min_moves,
                 "score_utility": score_utility, "full_search_moves": meta.get("full_search_moves",meta["moves"]),
                 "tail_moves": meta.get("tail_moves",0), "fork_parent": meta.get("fork_parent"),
+                "opening_kind": meta.get("opening_kind"), "prefix_moves": meta.get("prefix_moves", 0),
                 "new_visits": meta.get("new_visits"), "proven_passes": meta.get("proven_passes",0),
                 "selfplay_policy": selfplay_policy, "policy_correction_stats": meta["policy_correction_stats"],
                 "early_forced_passes": meta["early_forced_passes"]})

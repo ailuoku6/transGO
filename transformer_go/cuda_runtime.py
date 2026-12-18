@@ -297,7 +297,7 @@ class CUDAInference:
         torch.cuda.set_device(self.device)
         if self.model.config.channels == 31 and features.shape[1] == 21:
             from ._native import tactical_features
-            features = tactical_features(features)
+            features = tactical_features(features, self.model.config.move_hints)
             pinned_inputs = None
         size, count = features.shape[-1], len(features)
         cap = self.settings.inference_batch_sizes[-1]

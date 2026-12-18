@@ -21,6 +21,8 @@ def exploration_settings(config, profile):
     validate_profile(profile)
     modern = profile == "katago"
     return {
+        **({"empty_board_search": "d4-halving-v1", "empty_board_target": "symmetric-improved-policy"}
+           if config.search.opening_halving else {}),
         "profile": profile, "version": 1,
         "temperature_early": 0.75 if modern else 1.0,
         "temperature_late": 0.15 if modern else 0.1,

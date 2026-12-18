@@ -7,6 +7,7 @@ import multiprocessing
 import numpy as np
 from ._native import Board
 from .config import from_dict
+from .style import GameStyle, summarize
 from .checkpoint import load_checkpoint
 from .runtime import select_inference_device
 from .search import search, choose_action, SearchSession
@@ -42,6 +43,7 @@ def _play_evaluation_game(config, candidate, baseline, candidate_color, seed,
     board = Board(config.board_size, config.komi, config.rules)
     rng = np.random.default_rng(seed)
     candidate_tree, baseline_tree = SearchSession(), SearchSession()
+    style = GameStyle() if config.train.monitor_style else None
     actions, move_comments = [], []
     stats = {side: dict(new_visits=0, depth_sum=0, max_depth=0, proven_passes=0)
              for side in ("candidate", "baseline")}
@@ -65,16 +67,19 @@ def _play_evaluation_game(config, candidate, baseline, candidate_color, seed,
             row["proven_passes"] += int(result.get("proven_pass", False))
         move_temperature = (gatekeeper_temperature(board.move_number, board.size)
                             if temperature is None else temperature)
-        action = choose_action(result["visits"], move_temperature, rng)
-        top = int(np.argmax(result["visits"]))
+        decision = result.get("decision_policy", result["visits"])
+        action = choose_action(decision, move_temperature, rng)
+        top = int(np.argmax(decision))
         top_point = to_coord(top, board.size)
         actions.append(int(action))
         move_comments.append(
             f"temperature={move_temperature:.6g}; MCTS top={top_point}; "
             f"top visits={int(result['visits'][top])}; "
             f"chosen visits={int(result['visits'][action])}; "
-            f"chosen is top={bool(result['visits'][action] == result['visits'][top])}")
-        board = board.play(action)
+            f"chosen is top={bool(decision[action] == decision[top])}")
+        previous, board = board, board.play(action)
+        if style is not None:
+            style.observe(previous, board, result)
         candidate_tree.advance(action)
         baseline_tree.advance(action)
         if board.terminal():
@@ -85,7 +90,12 @@ def _play_evaluation_game(config, candidate, baseline, candidate_color, seed,
     # matching gatekeeper's handling of a game that reaches maxMovesPerGame.
     winner = 0.0 if no_result else board.result() * candidate_color
     outcome = "no_result" if no_result else ("win" if winner > 0 else ("loss" if winner < 0 else "draw"))
-    return {"outcome": outcome, "forced_scored": forced_scored, "moves": board.move_number,
+    extra = {}
+    if style is not None:
+        absolute = None if no_result else winner * candidate_color
+        extra["style"] = {"candidate": style.finish(absolute, candidate_color),
+                          "baseline": style.finish(absolute, -candidate_color)}
+    return {**extra, "outcome": outcome, "forced_scored": forced_scored, "moves": board.move_number,
             "actions": actions, "score": None if no_result else board.score(),
             "move_comments": move_comments, "search_stats": stats}
 
@@ -119,6 +129,8 @@ class _EvaluationRecorder:
                     "outcome": game["outcome"], "forced_scored": game["forced_scored"],
                     "termination": ("move_limit" if game["forced_scored"] else
                                     "no_result" if game["outcome"] == "no_result" else "normal")}
+        if "style" in game:
+            metadata["style"] = game["style"]
         path = self.directory / f"game-{number:04d}.sgf"
         text = sgf_dumps(
             self.config.board_size, self.config.komi, game["actions"],
@@ -222,12 +234,28 @@ def _play_settings(config, max_moves, temperature=None, score_utility=0.):
             "temperature_late": 0.2 if temperature is None else temperature,
             "temperature_halflife_19x19": 19 if temperature is None else None,
             "temperature_override": temperature,
-            "move_selection": "visit-argmax" if temperature == 0 else "visit-temperature-sampling",
+            "move_selection": "opening-halving-then-visits" if config.search.opening_halving else
+                              "visit-argmax" if temperature == 0 else "visit-temperature-sampling",
             "simulations": config.search.simulations,
             "staged_value": config.search.staged_value,
             "search_options": config.to_dict()["search"],
             "root_noise": False, "tree_reuse": config.search.reuse_tree(score_utility),
             "search_budget": "retained-plus-new-edge-visits"}
+
+
+def _record_style(styles, game):
+    style = game.get("style") or game.get("recovery_metadata", {}).get("style")
+    if style:
+        styles.append(style)
+
+
+def _match_style(config, styles, played, report):
+    if not config.train.monitor_style:
+        return {}
+    summary = {side: summarize([s[side] for s in styles]) for side in ("candidate", "baseline")}
+    summary["missing_games"] = played - len(styles)
+    report({"event": "evaluation_style", **summary})
+    return {"style": summary}
 
 
 def _finish_evaluation(config, games, seed, required_candidate_win_prop, score_utility,
@@ -245,12 +273,14 @@ def _finish_evaluation(config, games, seed, required_candidate_win_prop, score_u
             "required_candidate_win_prop": required_candidate_win_prop,
             "target_points": target, "score_utility": score_utility,
             "play_settings": settings, **recorder.summary()})
+    styles = []
     wins = losses = draws = no_results = forced_scored = 0
     decision = "pending" if gating else None
     stop_reason = "max_games"
     schedule = _evaluation_schedule(games, seed)
     for g, (candidate_color, game_seed) in enumerate(schedule):
         game = play_game(candidate_color, game_seed)
+        _record_style(styles, game)
         outcome = game["outcome"]
         if outcome not in ("win", "loss", "draw", "no_result"):
             raise ValueError("invalid evaluation outcome")
@@ -282,7 +312,7 @@ def _finish_evaluation(config, games, seed, required_candidate_win_prop, score_u
     rate = points / played
     interval = wilson_interval(points, played)
     elo = 400*math.log10(rate/(1-rate)) if 0 < rate < 1 else None
-    return {"games": games, "played": played, "completed": played,
+    return {**_match_style(config, styles, played, report), "games": games, "played": played, "completed": played,
             "wins": wins, "losses": losses, "draws": draws, "no_results": no_results,
             "truncated": forced_scored, "forced_scored": forced_scored,
             "candidate_points": points, "baseline_points": played - points,
@@ -359,6 +389,7 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
             "required_candidate_win_prop": required_candidate_win_prop,
             "target_points": target, "score_utility": score_utility,
             "play_settings": settings, **recorder.summary()})
+    styles = []
     wins = losses = draws = no_results = forced_scored = 0
     decision = "pending" if gating else None
     stop_reason = "max_games"
@@ -416,6 +447,7 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
                 while next_count in completed_results:
                     candidate_color, game_seed = schedule[next_count]
                     game = completed_results.pop(next_count)
+                    _record_style(styles, game)
                     outcome = game["outcome"]
                     if outcome not in ("win", "loss", "draw", "no_result"):
                         raise ValueError("invalid evaluation outcome")
@@ -465,7 +497,7 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
         rate = points / played
         interval = wilson_interval(points, played)
         elo = 400*math.log10(rate/(1-rate)) if 0 < rate < 1 else None
-        return {"games": games, "played": played, "completed": played,
+        return {**_match_style(config, styles, played, report), "games": games, "played": played, "completed": played,
                 "wins": wins, "losses": losses, "draws": draws, "no_results": no_results,
                 "truncated": forced_scored, "forced_scored": forced_scored,
                 "candidate_points": points, "baseline_points": played - points,

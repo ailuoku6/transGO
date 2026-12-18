@@ -90,7 +90,8 @@ class GTP:
             while time.monotonic() + slowest * 1.5 < deadline:
                 started = time.monotonic()
                 result = search(self.board, self.evaluator,
-                                replace(self.config.search, simulations=target, fast_probability=0., tail_passes=0), self.config.seed,
+                                replace(self.config.search, simulations=target, fast_probability=0., tail_passes=0,
+                                        opening_halving=False), self.config.seed,
                                 score_utility=self.score_utility, session=session)
                 slowest = max(slowest, time.monotonic() - started)
                 if result.get("proven_pass") or target >= self.config.search.simulations:
@@ -99,7 +100,7 @@ class GTP:
             if result is None:
                 # No safe search time remains; return a legal move without doing inference.
                 return int(np.flatnonzero(self.board.legal_mask())[0])
-        return choose_action(result["policy"], 0, self.rng)
+        return choose_action(result.get("decision_policy", result["policy"]), 0, self.rng)
 
     def execute(self, command, args):
         command = command.lower()

@@ -60,6 +60,12 @@ class PolicyValueNet(nn.Module):
         self.config = config
         d = config.width
         self.stem = nn.Conv2d(config.channels, d, 3, padding=1)
+        # Also enforce the mask for direct callers supplying pre-expanded arrays.
+        mask = None
+        if config.channels == 31 and not config.move_hints:
+            mask = torch.ones(1, 31, 1, 1)
+            mask[:, [27, 28, 30]] = 0
+        self.register_buffer("input_mask", mask, persistent=False)
         self.position = nn.Linear(6, d, bias=False)
         self.pass_token = nn.Parameter(torch.zeros(1, 1, d))
         self.blocks = nn.ModuleList(Block(d, config.heads) for _ in range(config.layers))
@@ -82,6 +88,9 @@ class PolicyValueNet(nn.Module):
         elif config.pooling == "mean_max":
             self.pool_max = nn.Linear(d,d,bias=False)
             nn.init.zeros_(self.pool_max.weight)
+
+    def masked_features(self, features):
+        return features if self.input_mask is None else features * self.input_mask
 
     def _geometry(self, features):
         n = features.shape[-1]
@@ -117,7 +126,7 @@ class PolicyValueNet(nn.Module):
         if n != m or features.shape[1] != self.config.channels:
             raise ValueError("expected configured channels and square geometry")
         coords, local_mask = self._geometry(features)
-        stem = self.stem(features).flatten(2).transpose(1, 2)
+        stem = self.stem(self.masked_features(features)).flatten(2).transpose(1, 2)
         position = self.position(coords)
         # Keep the residual stream in FP32 under CUDA AMP. Attention and MLP
         # matmuls still use Tensor Cores, without rounding every residual sum.

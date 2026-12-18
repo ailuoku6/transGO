@@ -9,7 +9,7 @@ from .value_calibration import staged_wdl
 def features_for(model, x):
     if model.config.channels == 31:
         from ._native import tactical_features
-        return tactical_features(x)
+        return tactical_features(x, model.config.move_hints)
     return x
 
 

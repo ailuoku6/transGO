@@ -186,12 +186,13 @@ def test_empty_outcome_mask_preserves_policy_and_ownership():
 
 
 @pytest.mark.skipif(__import__("os").environ.get("TRANSFORMER_GO_TEST_MLX")!="1", reason="optional MLX")
-def test_mlx_combined_reference():
+@pytest.mark.parametrize("move_hints", [True, False])
+def test_mlx_combined_reference(move_hints):
     import mlx.core as mx
     from transformer_go.mlx_model import MLXTrainingNetwork, mlx_losses
     from transformer_go.train import losses
     cfg=load_config("configs/smoke.yaml")
-    cfg.model=replace(cfg.model,channels=31,pooling="attention",sparse_local=True)
+    cfg.model=replace(cfg.model,channels=31,pooling="attention",sparse_local=True,move_hints=move_hints)
     cfg.train=replace(cfg.train,future_weight=.25,consistency_weight=.3)
     model=PolicyValueNet(cfg.model)
     x=torch.randn(2,31,3,3)

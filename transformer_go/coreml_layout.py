@@ -20,7 +20,7 @@ class ChannelFirstNetwork(ExportNetwork):
 
     def forward(self, features):
         b, d, t = self.batch_size, self.net.config.width, self.tokens
-        x = self.net.stem(features).reshape(b, d, 1, t - 1) + self.position.T[None, :, None, :]
+        x = self.net.stem(self.net.masked_features(features)).reshape(b, d, 1, t - 1) + self.position.T[None, :, None, :]
         x = torch.cat((x, self.net.pass_token.transpose(1, 2).unsqueeze(2).expand(b, -1, -1, -1)), dim=-1)
         for index, block in enumerate(self.net.blocks):
             h = self.norm(x, block.norm1)
