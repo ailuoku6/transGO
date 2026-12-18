@@ -42,7 +42,7 @@ every remaining game cannot reach that same target. Ties favor candidate.
     remaining = games_total - games_tallied
     if remaining > 0:
         target = games_total * required_candidate_win_prop
-        if candidate_points >= target:
+        if candidate_points + POINT_EPSILON >= target:
             return "accepted"
         if candidate_points + remaining + POINT_EPSILON < target:
             return "rejected"

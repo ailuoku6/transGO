@@ -13,7 +13,58 @@ from transformer_go.config import load_config, training_configs_match
 from transformer_go.pipeline import selfplay_iteration_seed
 
 
+def extend_network(payload, saved, config):
+    """Zero-init added inputs and pooling projections, preserving AdamW moments by name."""
+    from transformer_go.model import PolicyValueNet
+    old, new = saved.model, config.model
+    if old.channels != new.channels and (old.channels,new.channels) != (21,31):
+        raise ValueError("only 21 to 31 channel expansion supported")
+    if old.pooling != new.pooling and old.pooling != "mean":
+        raise ValueError("cannot drop a trained pooling projection")
+    old_net = PolicyValueNet(old)
+    old.channels, old.pooling, old.sparse_local = new.channels, new.pooling, new.sparse_local
+    if old != new:
+        raise ValueError("incompatible backbone")
+    new_net = PolicyValueNet(new)
+    weights = payload["model"]
+    optimizer = payload.get("optimizer")
+    states = {}
+    if optimizer:
+        if len(optimizer["param_groups"]) != 1:
+            raise ValueError("expected single AdamW group")
+        group = optimizer["param_groups"][0]
+        keys = group["params"]
+        names = list(dict(old_net.named_parameters()))
+        if len(keys) != len(names) or group.get("param_names",names) != names:
+            raise ValueError("unknown optimizer ordering")
+        states = {name:optimizer["state"][k] for name,k in zip(names,keys) if k in optimizer["state"]}
+    def expanded(value, shape):
+        if value.shape == shape:
+            return value
+        result = value.new_zeros(shape)
+        result[:,:value.shape[1]] = value
+        return result
+    updated = {}
+    for i,(name,param) in enumerate(new_net.named_parameters()):
+        weights[name] = expanded(weights[name],param.shape) if name in weights else torch.zeros_like(param)
+        if states:
+            if name in states:
+                state = states[name]
+                for field in ("exp_avg","exp_avg_sq"):
+                    state[field] = expanded(state[field],param.shape)
+            else:
+                state = {"step":next(iter(states.values()))["step"].clone(),
+                         "exp_avg":torch.zeros_like(param),"exp_avg_sq":torch.zeros_like(param)}
+            updated[i] = state
+    if optimizer:
+        optimizer["state"] = updated
+        group["params"] = list(range(len(weights)))
+        if "param_names" in group:
+            group["param_names"] = list(dict(new_net.named_parameters()))
+
+
 def migrate(path, target, expected, config, step=None):
+    path, target = Path(path), Path(target)
     if model_version(path) != expected:
         raise ValueError(f"checkpoint digest mismatch for {path}")
     _, saved, payload = load_checkpoint(path, "cpu", selfplay_only=True)
@@ -28,9 +79,14 @@ def migrate(path, target, expected, config, step=None):
     saved.train.batch_size = config.train.batch_size
     saved.train.distinct_games = config.train.distinct_games
     saved.train.preserve_policy_zeros = config.train.preserve_policy_zeros
-    saved.search.staged_value = config.search.staged_value
-    saved.search.fast_probability = config.search.fast_probability
-    saved.search.fast_visits = config.search.fast_visits
+    for field in ("score_weight", "outcome_per_phase", "future_weight", "future_steps",
+                  "validation_positions", "consistency_weight"):
+        setattr(saved.train, field, getattr(config.train, field))
+    for field in ("staged_value","value_temperatures","fast_probability","fast_visits","winning_pass",
+                  "tail_passes","tail_margin","tail_fast_probability","fork_probability","fpu_reduction","score_scale","relative_score"):
+        setattr(saved.search, field, getattr(config.search, field))
+    if saved.model != config.model:
+        extend_network(payload, saved, config)
     if saved.train.backend != config.train.backend or not training_configs_match(saved, config):
         raise ValueError("incompatible training configuration")
     payload["config"] = config.to_dict()
@@ -84,6 +140,7 @@ def fork_run(source, output, config, iteration):
         shutil.copy2(marker, root)
         manifest = dict(source=str(source), iteration=iteration, learner=learner_info,
                         best=best_info, replay_games=copied, config=config.to_dict())
+        (root / "config.yaml").write_text(json.dumps(config.to_dict(),indent=2))
         (root / "continuation.json").write_text(json.dumps(manifest, indent=2))
         root.rename(output)
     return manifest

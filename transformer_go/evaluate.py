@@ -38,16 +38,31 @@ def gatekeeper_temperature(move_number, board_size):
 
 
 def _play_evaluation_game(config, candidate, baseline, candidate_color, seed,
-                          score_utility, max_moves, temperature=None):
+                          score_utility, max_moves, temperature=None, *, opening=(), candidate_search=None):
     board = Board(config.board_size, config.komi, config.rules)
     rng = np.random.default_rng(seed)
     candidate_tree, baseline_tree = SearchSession(), SearchSession()
     actions, move_comments = [], []
-    for _ in range(max_moves):
+    stats = {side: dict(new_visits=0, depth_sum=0, max_depth=0, proven_passes=0)
+             for side in ("candidate", "baseline")}
+    for action in opening:
+        board = board.play(action)
+        actions.append(action)
+        move_comments.append("fixed opening")
+    if board.terminal() or len(opening) >= max_moves:
+        raise ValueError("opening must leave a playable game")
+    for _ in range(len(opening), max_moves):
         evaluator = candidate if board.to_play == candidate_color else baseline
         session = candidate_tree if board.to_play == candidate_color else baseline_tree
-        result = search(board, evaluator, config.search, seed=int(rng.integers(2**31)),
+        settings = candidate_search if candidate_search is not None and board.to_play == candidate_color else config.search
+        result = search(board, evaluator, settings, seed=int(rng.integers(2**31)),
                         noise=False, min_moves=0, score_utility=score_utility, session=session)
+        if candidate_search is not None:
+            row = stats["candidate" if board.to_play == candidate_color else "baseline"]
+            row["new_visits"] += result["new_simulations"]
+            row["depth_sum"] += result["new_depth_sum"]
+            row["max_depth"] = max(row["max_depth"], result["new_max_depth"])
+            row["proven_passes"] += int(result.get("proven_pass", False))
         move_temperature = (gatekeeper_temperature(board.move_number, board.size)
                             if temperature is None else temperature)
         action = choose_action(result["visits"], move_temperature, rng)
@@ -72,7 +87,7 @@ def _play_evaluation_game(config, candidate, baseline, candidate_color, seed,
     outcome = "no_result" if no_result else ("win" if winner > 0 else ("loss" if winner < 0 else "draw"))
     return {"outcome": outcome, "forced_scored": forced_scored, "moves": board.move_number,
             "actions": actions, "score": None if no_result else board.score(),
-            "move_comments": move_comments}
+            "move_comments": move_comments, "search_stats": stats}
 
 
 class _EvaluationRecorder:
@@ -141,7 +156,7 @@ def _load_evaluation_models(raw, candidate_path, baseline_path, requested_device
     if (candidate_raw["model"] != requested_raw["model"] or
             candidate_raw["board_size"] != requested_raw["board_size"]):
         raise ValueError("evaluation checkpoint configuration differs from requested config")
-    options.setdefault("staged_value", config.search.staged_value)
+    options.setdefault("staged_value", config.search.calibration)
     evaluators = {"candidate": Evaluator(candidate, device, **options),
                   "baseline": Evaluator(baseline, device, **options)}
     try:
@@ -200,7 +215,7 @@ def _evaluation_schedule(games, seed):
     return schedule
 
 
-def _play_settings(config, max_moves, temperature=None):
+def _play_settings(config, max_moves, temperature=None, score_utility=0.):
     return {"board_size": config.board_size, "komi": config.komi, "rules": config.rules,
             "max_moves": max_moves, "opening": "empty",
             "temperature_early": 0.5 if temperature is None else temperature,
@@ -210,7 +225,8 @@ def _play_settings(config, max_moves, temperature=None):
             "move_selection": "visit-argmax" if temperature == 0 else "visit-temperature-sampling",
             "simulations": config.search.simulations,
             "staged_value": config.search.staged_value,
-            "root_noise": False, "tree_reuse": True,
+            "search_options": config.to_dict()["search"],
+            "root_noise": False, "tree_reuse": config.search.reuse_tree(score_utility),
             "search_budget": "retained-plus-new-edge-visits"}
 
 
@@ -220,7 +236,7 @@ def _finish_evaluation(config, games, seed, required_candidate_win_prop, score_u
     """Run and aggregate a match; ``play_game`` is called with schedule entries."""
     gating = required_candidate_win_prop is not None
     target = games * required_candidate_win_prop if gating else None
-    settings = _play_settings(config, max_moves, temperature)
+    settings = _play_settings(config, max_moves, temperature, score_utility)
     recorder = _EvaluationRecorder(sgf_dir, config, settings, seed, score_utility,
                                    candidate_name, baseline_name)
     report({"event": "evaluation_start", "games": games, "seed": seed,
@@ -324,7 +340,7 @@ def evaluate_parallel(config, candidate_path, baseline_path, games=DEFAULT_GATIN
     worker_count = min(games, workers)
     gating = required_candidate_win_prop is not None
     target = games * required_candidate_win_prop if gating else None
-    settings = _play_settings(config, max_moves, temperature)
+    settings = _play_settings(config, max_moves, temperature, score_utility)
     settings["workers"] = worker_count
     settings["scheduler"] = "spawn-process-work-queue"
     settings["inference"] = "central-batched"

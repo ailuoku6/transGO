@@ -58,6 +58,8 @@ class TrainingLog:
                    "min": self.minimum, "max": self.maximum,
                    "last": {key: metrics[key] for key in LOSS_KEYS},
                    "metrics_path": str(self.path), "summary_path": str(self.summary_path)}
+        if "sampling" in metrics:
+            summary["sampling"] = metrics["sampling"]
         if "cuda_execution" in metrics:
             summary["cuda_execution"] = metrics["cuda_execution"]
         temporary = self.summary_path.with_suffix(".json.tmp")

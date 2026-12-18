@@ -47,7 +47,8 @@ class ChannelFirstNetwork(ExportNetwork):
                 a, c = self.linear(h, block.up).chunk(2, 1)
             x = x + self.linear(F.silu(a) * c, block.down)
         x = self.norm(x, self.net.norm)
-        pooled = x.mean(-1, keepdim=True)
+        pooled = (x.mean(-1, keepdim=True) if self.net.config.pooling == "mean" else
+                  self.net.pool(x.squeeze(2).transpose(1,2))[:,:,None,None])
         score = self.linear(pooled, self.net.score).flatten(1)
         value = self.linear(F.silu(self.linear(pooled, self.net.value[0])), self.net.value[2]).flatten(1)
         return (self.linear(x, self.net.policy).reshape(b, t), value, score[:, 0], score[:, 1].clamp(-8, 8),

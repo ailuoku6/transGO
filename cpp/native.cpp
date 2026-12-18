@@ -289,6 +289,73 @@ public:
         return board;
     }
 
+    // Reconstruct tactical hints from the canonical current-player planes.
+    // Full game legality (including superko) remains authoritative in plane 16.
+    static py::array_t<float> tactical(py::array_t<float,py::array::c_style | py::array::forcecast> input) {
+        if(input.ndim()!=4 || input.shape(1)!=21 || input.shape(2)!=input.shape(3) ||
+           input.shape(2)<2 || input.shape(2)>::Board::MAX_LEN)
+            throw std::invalid_argument("expected B,21,N,N");
+        int count=input.shape(0), n=input.shape(2), area=n*n;
+        py::array_t<float> result({count,31,n,n});
+        for(int i=0;i<count;++i) {
+            auto src=input.data(i); auto dst=result.mutable_data(i);
+            std::copy_n(src,21*area,dst);
+            std::fill(dst+21*area,dst+31*area,0.f);
+            // Planes 0/1 are own/opponent even on White's turn. Canonicalize
+            // own to Black for symmetric tactical queries, independent of komi.
+            ::Board b=make_kata_board(n);
+            auto loc=[n](int p){return ::Location::getLoc(p%n,p/n,n);};
+            for(int p=0;p<area;++p)
+                b.colors[loc(p)]=src[p] ? ::C_BLACK : (src[area+p] ? ::C_WHITE : ::C_EMPTY);
+            b.regenChainsFromColors();
+            std::vector<::Loc> buf, moves;
+            std::vector<int> ladders(::Board::MAX_ARR_SIZE,-1);
+            for(int p=0;p<area;++p) {
+                ::Loc l=loc(p);
+                if(b.colors[l]==::C_EMPTY) {
+                    if(src[16*area+p]) {
+                        dst[27*area+p]=b.wouldBeCapture(l,::P_BLACK);
+                        dst[28*area+p]=b.wouldBeKoCapture(l,::P_BLACK);
+                    }
+                    continue;
+                }
+                int libs=b.getNumLiberties(l);
+                if(libs<1) throw std::invalid_argument("zero-liberty chain in tactical input");
+                if(libs<=3) dst[(20+libs+(b.colors[l]==::C_WHITE ? 3 : 0))*area+p]=1.f;
+                if(libs>2) continue;
+                auto& flag=ladders[b.chain_head[l]];
+                if(flag<0) {
+                    ::Board copy=b;
+                    moves.clear();
+                    flag=libs==1 ? copy.searchIsLadderCaptured(l,true,buf) :
+                        copy.searchIsLadderCapturedAttackerFirst2Libs(l,buf,moves);
+                    if(flag && b.colors[l]==::C_WHITE && libs==2)
+                        for(auto m:moves) {
+                            int a=::Location::getY(m,n)*n+::Location::getX(m,n);
+                            if(a>=0 && a<area && src[16*area+a]) dst[30*area+a]=1.f;
+                        }
+                }
+                dst[29*area+p]=flag;
+                // Signed tactical move hint: +1 attacks, -1 escapes. Search on
+                // a copy, never mutate the board used to derive later hints.
+                if(b.colors[l]==::C_BLACK && (flag || libs==1)) {
+                    for(int j=0;j<4;++j) {
+                        ::Loc m=l+b.adj_offsets[j];
+                        if(b.colors[m]!=::C_EMPTY) continue;
+                        int a=::Location::getY(m,n)*n+::Location::getX(m,n);
+                        if(!src[16*area+a] || dst[30*area+a]!=0) continue;
+                        ::Board copy=b;
+                        if(!copy.playMove(m,::P_BLACK,false)) continue;
+                        int after=copy.getNumLiberties(m);
+                        if(after>2 || (after==2 && !copy.searchIsLadderCaptured(m,false,buf)))
+                            dst[30*area+a]=-1.f;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     py::array_t<float> features() const {
         py::array_t<float> a({21, size, size});
         write_features(a.mutable_data(), legal_mask());
@@ -324,7 +391,7 @@ public:
 struct Node {
     GoBoard board;
     int visits=0, virtual_visits=0;
-    double value_sum=0;
+    double value_sum=0, win_sum=0, initial_value=0;
     bool expanded=false, pending=false;
     std::vector<double> priors, base_priors;
     std::vector<int> legal;
@@ -400,16 +467,18 @@ static std::vector<double> corrected_selection_weights(
 }
 
 class Search {
-    double c_puct, virtual_loss;
+    double c_puct, virtual_loss, fpu_reduction, score_scale;
     std::mt19937 rng;
     std::unique_ptr<Node> tree;
     py::object tree_evaluator;
     int tree_min_moves=0;
-    double tree_score_utility=0;
+    double tree_score_utility=0, root_score=0;
+    bool relative_score;
     using Path=std::vector<Node*>;
-    void backup(const Path& path,double value) {
+    void backup(const Path& path,double value,double win) {
         for(auto it=path.rbegin();it!=path.rend();++it) {
             (*it)->visits++; (*it)->value_sum+=value; value=-value;
+            (*it)->win_sum+=win; win=-win;
         }
     }
     void expand(Node* n,const float* p) {
@@ -432,12 +501,20 @@ class Search {
             int best=-1;double best_score=-1e100;
             double total=std::sqrt(static_cast<double>(n->visits+n->virtual_visits+1));
             const auto& mask=n->legal;
+            double first=0;
+            if(fpu_reduction>=0) {
+                double explored=0;
+                for(size_t a=0;a<n->children.size();++a)
+                    if(n->children[a] && n->children[a]->visits>0) explored+=n->priors[a];
+                double parent=n->visits ? n->value_sum/n->visits : n->initial_value;
+                first=std::clamp(parent-fpu_reduction*std::sqrt(explored),-1.,1.);
+            }
             for(size_t a=0;a<n->priors.size();++a) if(mask[a]) {
                 Node* ch=n->children[a].get();
                 if(ch && ch->pending) continue;
                 int count=ch ? ch->visits+ch->virtual_visits : 0;
                 // Child W is in child's player perspective, so negate for parent.
-                double q=count ? -(ch->value_sum+virtual_loss*ch->virtual_visits)/count : 0;
+                double q=count ? -(ch->value_sum+virtual_loss*ch->virtual_visits)/count : first;
                 double u=c_puct*n->priors[a]*total/(1+count);
                 if(q+u>best_score) {best_score=q+u;best=static_cast<int>(a);}
             }
@@ -449,12 +526,17 @@ class Search {
         return path;
     }
 public:
-    Search(double cp=1.5,double vl=1.0,unsigned seed=0):c_puct(cp),virtual_loss(vl),rng(seed) {
+    Search(double cp=1.5,double vl=1.0,unsigned seed=0,double fpu=-1,double scale=0,bool relative=false):
+        c_puct(cp),virtual_loss(vl),fpu_reduction(fpu),score_scale(scale),rng(seed),relative_score(relative) {
+        if(!std::isfinite(fpu) || (fpu<0 && fpu!=-1) || !std::isfinite(scale) || scale<0)
+            throw std::invalid_argument("invalid FPU or score scale");
         if(!std::isfinite(cp) || !std::isfinite(vl) || cp<=0 || vl<0) throw std::invalid_argument("invalid search parameters");
     }
     void reset() { tree.reset(); tree_evaluator=py::object(); }
     void reseed(unsigned seed) { rng.seed(seed); }
     bool advance(int action) {
+        // Values relative to the old root must not be reused under a new reference.
+        if(relative_score && tree_score_utility>0) { reset(); return false; }
         if(!tree || action<0 || action>=static_cast<int>(tree->children.size()) || !tree->children[action]) {
             reset(); return false;
         }
@@ -496,18 +578,18 @@ private:
             py::tuple out;
             if(use_arrays) {
                 const int count=static_cast<int>(paths.size()), n=board.size, points=n*n;
-                py::array_t<float> features({count, 21, n, n});
+                py::array_t<float> base({count, 21, n, n});
                 py::array_t<bool> legal({count, points+1});
                 for(int i=0;i<count;++i) {
                     const Node* leaf=paths[i].back();
-                    leaf->board.write_features(features.mutable_data()+i*21*points, leaf->legal);
+                    leaf->board.write_features(base.mutable_data()+i*21*points, leaf->legal);
                     bool* mask=legal.mutable_data()+i*(points+1);
                     std::copy_n(leaf->legal.begin(), points, mask);
                     // min_moves suppresses pass only in search selection. The
                     // network must still see the original board's legal pass.
                     mask[points]=leaf->board.legal(points);
                 }
-                out=array_evaluator(features, legal).cast<py::tuple>();
+                out=array_evaluator(base, legal).cast<py::tuple>();
             } else {
                 // Preserve the public board-callback API for custom callers.
                 py::list boards;
@@ -531,18 +613,24 @@ private:
                 if(score_utility>0) {
                     if(out.size()!=3 || !std::isfinite(s.data()[i]))
                         throw std::invalid_argument("score utility requires finite scores");
-                    utility += score_utility*std::tanh(static_cast<double>(s.data()[i]));
+                    double score=s.data()[i];
+                    if(relative_score) {
+                        if(paths[i].back()==&root) root_score=score;
+                        score-=root_score*board.to_play*paths[i].back()->board.to_play;
+                    }
+                    utility += score_utility*std::tanh(score*(score_scale>0 ? board.size*board.size/score_scale : 1.0));
                     utility=std::clamp(utility,-1.0,1.0);
                 }
                 Node* leaf=paths[i].back();expand(leaf,p.data()+i*actions);leaf->pending=false;
                 for(Node* n:paths[i]) n->virtual_visits--;
-                backup(paths[i],utility);
+                leaf->initial_value=utility;
+                backup(paths[i],utility,v.data()[i]);
             }
         };
         // Root expansion is initialization and excluded from the simulation budget.
         if(!root.expanded) {
             root.virtual_visits++; evaluate({Path{&root}});
-            root.visits=0;root.value_sum=0;
+            root.visits=0;root.value_sum=0;root.win_sum=0;
         }
         root.priors=root.base_priors;
         if(epsilon>0) {
@@ -564,14 +652,19 @@ private:
         int reused=0;
         for(const auto& child:root.children) if(child) reused+=child->visits;
         int done=reused;
+        long long depth_sum=0;
+        int max_depth=0;
         while(done<simulations) {
             const int before=done;
             std::vector<Path> paths;
             int target=std::min(batch_size,simulations-done);
             for(int i=0;i<target;++i) {
                 Path path=select(root,min_moves);if(path.empty()) break;
+                int depth=static_cast<int>(path.size())-1;
+                depth_sum+=depth;
+                max_depth=std::max(max_depth,depth);
                 Node* leaf=path.back();
-                if(leaf->board.terminal()) {backup(path,leaf->board.result()*leaf->board.to_play);done++;}
+                if(leaf->board.terminal()) {double z=leaf->board.result()*leaf->board.to_play;backup(path,z,z);done++;}
                 else {
                     leaf->pending=true;
                     for(Node* n:path) n->virtual_visits++;
@@ -597,6 +690,9 @@ private:
         py::dict result;result["visits"]=visits;result["policy"]=policy;
         result["selection_weights"]=weights;result["selection_policy"]=selection_policy;
         result["action_values"]=action_values;result["root_priors"]=root.priors;
+        result["new_depth_sum"]=depth_sum;
+        result["new_max_depth"]=max_depth;
+        result["win_value"]=root.win_sum/root.visits;
         result["value"]=root.value_sum/root.visits;result["simulations"]=done;
         result["reused_simulations"]=reused;result["new_simulations"]=done-reused;
         if(!reuse) reset();
@@ -606,6 +702,7 @@ private:
 
 PYBIND11_MODULE(_native,m) {
     m.doc()="C++17 KataGo BoardHistory rules and batched PUCT search";
+    m.def("tactical_features",&GoBoard::tactical);
     py::class_<GoBoard>(m,"Board")
         .def(py::init<int,double,std::string>(),py::arg("size")=9,py::arg("komi")=7.5,
              py::arg("rules")="chinese-area-psk")
@@ -626,7 +723,8 @@ PYBIND11_MODULE(_native,m) {
         .def("seki",&GoBoard::seki)
         .def("features",&GoBoard::features).def("hash",&GoBoard::hash);
     py::class_<Search>(m,"Search")
-        .def(py::init<double,double,unsigned>(),py::arg("c_puct")=1.5,py::arg("virtual_loss")=1.0,py::arg("seed")=0)
+        .def(py::init<double,double,unsigned,double,double,bool>(),py::arg("c_puct")=1.5,py::arg("virtual_loss")=1.0,py::arg("seed")=0,
+             py::arg("fpu_reduction")=-1.,py::arg("score_scale")=0.,py::arg("relative_score")=false)
         .def("reset",&Search::reset).def("advance",&Search::advance).def("reseed",&Search::reseed)
         .def("run",&Search::run,py::arg("board"),py::arg("evaluator"),py::arg("simulations")=200,
              py::arg("batch_size")=16,py::arg("alpha")=0.15,py::arg("epsilon")=0.0,

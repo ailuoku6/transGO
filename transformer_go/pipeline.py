@@ -73,7 +73,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         raise ValueError("too many self-play games for non-overlapping iteration seeds")
     validate_training_backend(config)
     options = dict(evaluator_options or {})
-    options.setdefault("staged_value", config.search.staged_value)
+    options.setdefault("staged_value", config.search.calibration)
     if options.get("backend", "torch") == "torch":
         options.setdefault("cuda_config", config.cuda)
     inference_device = select_inference_device(str(device), options.get("backend", "torch"))
@@ -93,10 +93,13 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         phase_started = iteration_started
         phase_seconds = {}
         selfplay_inference = {}
+        generated_games = []
 
         def selfplay_report(event):
             if isinstance(event, dict) and event.get("event") == "inference_summary":
                 selfplay_inference.update(event["models"])
+            if isinstance(event, dict) and event.get("event") == "game_completed":
+                generated_games.append(event)
             report(event)
 
         # Validate the checkpoint on CPU before central inference loads it
@@ -109,7 +112,7 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         if selfplay_workers > 1:
             from .actors import generate_parallel
             del model
-            generate_parallel(config, best_path, root/"replay", selfplay_games,
+            new_paths = generate_parallel(config, best_path, root/"replay", selfplay_games,
                               selfplay_workers, generation_seed,
                               min_moves=min_moves, score_utility=score_utility,
                               report=selfplay_report, device=device,
@@ -119,11 +122,21 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
         else:
             with Evaluator(model.to(inference_device), inference_device, **options) as actor:
                 actor.prepare(config.board_size)
-                generate(config, actor, root/"replay", selfplay_games,
-                         generation_seed, model_version(best_path), report,
+                new_paths = generate(config, actor, root/"replay", selfplay_games,
+                         generation_seed, model_version(best_path), selfplay_report,
                          min_moves=min_moves, score_utility=score_utility, selfplay_policy=selfplay_policy)
         phase_seconds["selfplay"] = time.perf_counter() - phase_started
         phase_started = time.perf_counter()
+        validation = None
+        if config.train.validation_positions:
+            from .validation import validate_games
+            validation = validate_games(new_paths, {"actor":best_path,"learner":learner_path}, config)
+            validation_path = root/f"validation-{index:04d}.json"
+            validation_path.write_text(json.dumps(validation, allow_nan=False, indent=2))
+            validation.pop("rows")
+            report({"event":"pretrain_validation","iteration":index,**validation})
+            phase_seconds["validation"] = time.perf_counter() - phase_started
+            phase_started = time.perf_counter()
         candidate = root/f"candidate-{index:04d}.pt"
         # Learner keeps improving even when a candidate fails to replace the actor model.
         model, learner_config, payload = load_checkpoint(learner_path, training_model_device(config, device), selfplay_only=True)
@@ -186,8 +199,19 @@ def run_pipeline(config, device, directory, iterations=1, selfplay_games=8, trai
                       and options.get("coreml_execution", "dual") == "dual" else None,
                   "coreml_layout": options.get("coreml_layout", "auto") if options.get("backend") == "coreml" else None,
                   "coreml_batching": options.get("coreml_batching", "adaptive") if options.get("backend") == "coreml" else None,
-                  "inference_wait_ms": inference_wait_ms, "tree_reuse": True,
+                  "inference_wait_ms": inference_wait_ms, "tree_reuse": config.search.reuse_tree(score_utility),
                   "phase_seconds": phase_seconds, "selfplay_inference": selfplay_inference,
                   "iteration_seconds": time.perf_counter() - iteration_started}
+        if validation is not None:
+            record["validation"] = validation
+        record["sampling"] = training.get("sampling")
+        if generated_games:
+            hours = record["iteration_seconds"]/3600
+            roots = sum(not g.get("fork_parent") for g in generated_games)
+            labels = sum(g.get("full_search_moves",g["moves"]) - g.get("proven_passes",0) for g in generated_games)
+            record["production"] = dict(independent_games=roots, full_policy_labels=labels,
+                independent_games_per_hour=roots/hours, full_policy_labels_per_hour=labels/hours,
+                tail_moves=sum(g.get("tail_moves",0) for g in generated_games),
+                proven_passes=sum(g.get("proven_passes",0) for g in generated_games))
         write_iteration_record(root, record)
         report(record)

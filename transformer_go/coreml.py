@@ -121,7 +121,7 @@ class ExportNetwork(nn.Module):
             a, b = block.up(block.norm2(x)).chunk(2, dim=-1)
             x = x + block.down(F.silu(a) * b)
         x = self.net.norm(x)
-        pooled = x.mean(1)
+        pooled = self.net.pool(x)
         score = self.net.score(pooled)
         return (self.net.policy(x).squeeze(-1), self.net.value(pooled), score[:, 0],
                 score[:, 1].clamp(-8, 8),
@@ -157,6 +157,9 @@ class CoreMLBackend:
         metadata = {"export_version": EXPORT_VERSION, "model": asdict(model.config),
                     "torch": str(torch.__version__), "coremltools": self.ct.__version__,
                     "batch_size": batch_size}
+        for key, default in (("pooling", "mean"), ("sparse_local", False)):
+            if metadata["model"].get(key) == default:
+                metadata["model"].pop(key)
         # Keep the original explicit graph's identity so its existing cache remains usable.
         if attention != "explicit":
             metadata["attention"] = attention

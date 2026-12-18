@@ -15,7 +15,7 @@ NEWEST_REPLAY_WEIGHT = 4.0
 
 
 def _fields(data):
-    return FIELDS + (("policy_weight",) if "policy_weight" in data else ())
+    return FIELDS + tuple(k for k in ("policy_weight", "future_wdl") if k in data)
 
 
 def validate(data: dict):
@@ -31,6 +31,11 @@ def validate(data: dict):
         shapes["policy_weight"] = (count,)
         if not np.isin(data["policy_weight"], [0, 1]).all():
             raise ValueError("invalid policy weight")
+    if "future_wdl" in data:
+        shapes["future_wdl"] = (count,3)
+        wdl = data["future_wdl"]
+        if wdl.shape != (count,3) or (wdl<0).any() or not np.allclose(wdl.sum(1),1):
+            raise ValueError("invalid future WDL")
     for key, shape in shapes.items():
         if data[key].shape != shape or not np.isfinite(data[key]).all():
             raise ValueError(f"invalid {key}")
@@ -49,7 +54,7 @@ def validate(data: dict):
 
 def write_shard(directory: str | Path, data: dict, metadata: dict) -> Path:
     validate(data)
-    if metadata.get("search", {}).get("fast_probability", 0) and "policy_weight" not in data:
+    if any(metadata.get("search", {}).get(k, 0) for k in ("fast_probability","tail_passes")) and "policy_weight" not in data:
         raise ValueError("mixed search replay requires policy_weight")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -74,7 +79,7 @@ def read_shard(path: str | Path):
     if meta.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("unsupported shard schema")
     validate(data)
-    if meta.get("search", {}).get("fast_probability", 0) and "policy_weight" not in data:
+    if any(meta.get("search", {}).get(k, 0) for k in ("fast_probability","tail_passes")) and "policy_weight" not in data:
         raise ValueError("mixed search replay requires policy_weight")
     return data, meta
 
@@ -181,7 +186,7 @@ def _training_signature(path: Path):
 def _same_training_arrays(first: Path, second: Path) -> bool:
     """Compare all serialized training arrays exactly after a signature match."""
     with ZipFile(first) as left, ZipFile(second) as right:
-        if ("policy_weight.npy" in left.namelist()) != ("policy_weight.npy" in right.namelist()):
+        if _fields({Path(n).stem for n in left.namelist()}) != _fields({Path(n).stem for n in right.namelist()}):
             return False
         for key in _fields({Path(n).stem for n in left.namelist()}):
             member = f"{key}.npy"
@@ -230,11 +235,17 @@ def _replay_chunks(directory: str | Path, size: int, max_positions: int):
         remaining = max_positions-count
         chunk = {k: v[-remaining:] for k, v in data.items()}
         count += len(chunk["value"])
-        yield chunk
+        yield _Game(chunk, meta.get("fork_parent") or meta["game_id"], meta.get("future_steps"))
         if count >= max_positions:
             break
     if not count:
         raise ValueError(f"no replay positions for {size}x{size} in {directory}")
+
+
+class _Game(dict):
+    def __init__(self, data, family, horizons):
+        super().__init__(data)
+        self.family, self.horizons = family, horizons
 
 
 def _sampling_weights(chunks):
@@ -255,6 +266,9 @@ def load_replay(directory: str | Path, size: int, max_positions: int, *,
     if any("policy_weight" in c for c in chunks):
         replay["policy_weight"] = np.concatenate([
             c.get("policy_weight", np.ones(len(c["value"]), np.float32)) for c in chunks])
+    if any("future_wdl" in c for c in chunks):
+        replay["future_wdl"] = np.concatenate([
+            c.get("future_wdl", np.eye(3,dtype=np.float32)[c["value"]]) for c in chunks])
     if not return_sampling_weights:
         return replay
     return replay, _sampling_weights(chunks)
@@ -267,6 +281,8 @@ class _ReplayChunk:
     Noncanonical arrays fall back to their original representation.
     """
     def __init__(self, data):
+        self.family = getattr(data, "family", None)
+        self.horizons = getattr(data, "horizons", None)
         self.shapes = {key: value.shape[1:] for key, value in data.items()}
         self.dtypes = {key: value.dtype for key, value in data.items()}
         self.arrays = dict(data)
@@ -329,14 +345,28 @@ class ReplayWindow:
         self.dtypes = {key: np.result_type(*(chunk.dtypes[key] for chunk in chunks)) for key in FIELDS}
         if any("policy_weight" in chunk.arrays for chunk in chunks):
             self.dtypes["policy_weight"] = np.dtype(np.float32)
+        if any("future_wdl" in chunk.arrays for chunk in chunks):
+            self.dtypes["future_wdl"] = np.dtype(np.float32)
         self.nbytes = sum(chunk.nbytes for chunk in chunks)
+        self.outcome_cap = 0
+        self.outcome_counts = {}
+        self.channels = 21
+        self.draw_counts = np.zeros(len(chunks), dtype=np.int64)
+
+    def configure_training(self, config):
+        self.channels = config.model.channels
+        self.outcome_cap = config.train.outcome_per_phase
+        if config.train.future_weight:
+            for chunk in self.chunks:
+                if "future_wdl" in chunk.arrays and chunk.horizons != config.train.future_steps:
+                    raise ValueError("future WDL horizons differ from training config")
 
     def __len__(self):
         return int(self.ends[-1])
 
     def sample(self, rng, count):
         if self.strata:
-            return self.take(self._stratified_indices(rng, count))
+            return self._draw(self._stratified_indices(rng, count))
         # Generator.choice(p=...) builds this same CDF on every call. Cache it
         # once, retaining its random draws and right-sided search semantics.
         if self.distinct_games:
@@ -346,9 +376,29 @@ class ReplayWindow:
             ids = np.concatenate([rng.choice(games, min(count-i, games), replace=False,
                                              p=self.game_probability)
                                   for i in range(0, count, games)])
-            return self.take(rng.integers(self.starts[ids], self.ends[ids]))
+            return self._draw(rng.integers(self.starts[ids], self.ends[ids]))
         indices = self.cdf.searchsorted(rng.random(count), side="right")
-        return self.take(indices)
+        return self._draw(indices)
+
+    def _draw(self, indices):
+        batch = self.take(indices)
+        games = self.ends.searchsorted(indices, side="right")
+        np.add.at(self.draw_counts, games, 1)
+        if self.outcome_cap:
+            # Reset once per training window/round. Branches share their parent's quota.
+            weights = np.zeros(len(indices), np.float32)
+            for i, game in enumerate(games):
+                progress = (indices[i] - self.starts[game]) / (self.ends[game] - self.starts[game])
+                key = (self.chunks[game].family or int(game), int(3*progress))
+                count = self.outcome_counts.get(key, 0)
+                if count < self.outcome_cap:
+                    weights[i] = 1.
+                    self.outcome_counts[key] = count+1
+            batch["outcome_weight"] = weights
+        if self.channels == 31:
+            from ._native import tactical_features
+            batch["features"] = tactical_features(batch["features"])
+        return batch
 
     def _stratified_indices(self, rng, count):
         # One random rounding offset keeps the batch full and quotas unbiased.
@@ -383,7 +433,7 @@ class ReplayWindow:
         if indices.ndim != 1 or np.any(indices < 0) or np.any(indices >= len(self)):
             raise IndexError("replay indices must be a one-dimensional in-range array")
         first = self.chunks[0]
-        result = {key: np.empty((len(indices), *first.shapes.get(key, ())),
+        result = {key: np.empty((len(indices), *first.shapes.get(key, (3,) if key=="future_wdl" else ())),
                                 dtype=self.dtypes[key]) for key in self.dtypes}
         shard_ids = self.ends.searchsorted(indices, side="right")
         for shard_id in np.unique(shard_ids):
@@ -392,7 +442,9 @@ class ReplayWindow:
             local = indices[rows] - offset
             chunk = self.chunks[shard_id]
             for key in result:
-                if key == "policy_weight" and key not in chunk.arrays:
+                if key == "future_wdl" and key not in chunk.arrays:
+                    result[key][rows] = np.eye(3,dtype=np.float32)[chunk["value"][local]]
+                elif key == "policy_weight" and key not in chunk.arrays:
                     result[key][rows] = 1
                 else:
                     result[key][rows] = chunk.take(key, local)

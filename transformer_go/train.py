@@ -62,7 +62,13 @@ def losses(outputs, batch, config):
         policy = policy.mean()
 
     value_target = _smoothed_one_hot(batch["value"], 3, config.value_label_smoothing)
-    value = -(value_target * F.log_softmax(outputs["value_logits"], dim=-1)).sum(-1).mean()
+    if config.future_weight and "future_wdl" in batch:
+        soft = batch["future_wdl"] * (1-config.value_label_smoothing) + config.value_label_smoothing/3
+        value_target = value_target.lerp(soft, config.future_weight)
+    value_rows = -(value_target * F.log_softmax(outputs["value_logits"], dim=-1)).sum(-1)
+    outcome = batch.get("outcome_weight")
+    value = (value_rows.mean() if outcome is None else
+             (value_rows * outcome).sum() / outcome.sum().clamp_min(1))
     mask = batch["aux_mask"]
     denominator = mask.sum().clamp_min(1)
     residual = outputs["score_mean"] - batch["score"]
@@ -71,7 +77,13 @@ def losses(outputs, batch, config):
     robust = _student_t_nll(residual, logvar, config.score_student_t_df)
     score_samplewise = ((1.0 - config.score_robust_weight) * gaussian +
                         config.score_robust_weight * robust)
-    score = (score_samplewise * mask).sum() / denominator
+    score_mask = mask if outcome is None else mask * outcome
+    score = (score_samplewise * score_mask).sum() / score_mask.sum().clamp_min(1)
+    if config.consistency_weight:
+        own = outputs["ownership_logits"].softmax(-1)
+        implied = (own[...,2]-own[...,0]).mean((1,2)) + batch["features"][:,19,0,0]
+        penalty = (outputs["score_mean"]-implied).square()
+        score = score + config.consistency_weight * (penalty*score_mask).sum()/score_mask.sum().clamp_min(1)
 
     ownership_target = _ownership_targets(
         batch["ownership"].long(),
@@ -118,6 +130,7 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
     replay = load_replay_window(directory, config.board_size, config.train.replay_positions,
                                 distinct_games=config.train.distinct_games,
                                 stratified_replay=config.train.stratified_replay)
+    replay.configure_training(config)
     replay_load_seconds = time.perf_counter() - load_started
     rng = np.random.default_rng(config.seed)
     learner = None
@@ -185,7 +198,30 @@ def train(config, model, device, directory, output, steps=100, resume=None, repo
             batches.close()
         training_state = learner.training_state() if hasattr(learner, "training_state") else None
         save_checkpoint(output, model, config, start+steps, optimizer, rng, training_state=training_state)
+        metrics["sampling"] = {
+            "games": int((replay.draw_counts>0).sum()),
+            "max_draws": int(replay.draw_counts.max()),
+            "median_draws": float(np.median(replay.draw_counts)),
+            "outcomes": sum(replay.outcome_counts.values()) if replay.outcome_cap else steps*config.train.batch_size,
+        }
+        if replay.outcome_cap:
+            families = {}
+            for index, chunk in enumerate(replay.chunks):
+                if not replay.draw_counts[index]:
+                    continue
+                family = chunk.family or index
+                row = families.setdefault(family, {
+                    "draws": 0,
+                    "outcomes_per_phase": [replay.outcome_counts.get((family, phase), 0) for phase in range(3)],
+                })
+                row["draws"] += int(replay.draw_counts[index])
+            path = log.directory / "outcomes.json"
+            path.write_text(json.dumps(families, indent=2))
+            metrics["sampling"]["family_counts_path"] = str(path)
         metrics["summary"] = log.finish(metrics, {
+            "future_weight": config.train.future_weight,
+            "outcome_per_phase": config.train.outcome_per_phase,
+            "consistency_weight": config.train.consistency_weight,
             "policy": 1.0, "value": 1.0, "score": config.train.score_weight,
             "ownership": config.train.ownership_weight, "moves": config.train.moves_weight,
             "policy_soft_weight": config.train.policy_soft_weight,

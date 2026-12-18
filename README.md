@@ -1,5 +1,7 @@
 # transformerGo
 
+[19 路训练实验与验证](docs/learning.md)涵盖搜索校准、混合预算、训练目标、模型迁移、固定留出和换色对局。
+
 采用 AlphaGo Zero 式纯自博弈训练：网络从随机权重启动，训练数据全部来自自身 MCTS 对局。
 
 Python / PyTorch Transformer 策略价值网络，C++17 围棋规则和批量 PUCT 蒙特卡洛树搜索。macOS 默认通过 **PyTorch MPS（Metal GPU）** 运行网络推理和训练，也可选择 **Core ML（GPU + Apple Neural Engine/NPU 双进程）** 进行网络推理；规则和搜索运行在 CPU。`device: auto` 优先选择 MPS，再选择 CUDA、CPU；`device: mps` 会在 Metal 不可用时明确报错。

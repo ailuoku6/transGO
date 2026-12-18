@@ -15,9 +15,24 @@ class Block(nn.Module):
         self.down = nn.Linear(width * 4, width)
         self.use_sdpa = False
 
-    def forward(self, x, mask=None):
+    def forward(self, x, mask=None, neighbors=None):
         h = self.norm1(x)
-        if self.use_sdpa:
+        if neighbors is not None:
+            batch, tokens, width = h.shape
+            heads = self.attention.num_heads
+            qkv = F.linear(h, self.attention.in_proj_weight, self.attention.in_proj_bias)
+            q, k, v = qkv.reshape(batch,tokens,3,heads,width//heads).permute(2,0,3,1,4).unbind(0)
+            ids, valid = neighbors
+            # Bound the temporary gathers. Pass attends only to itself.
+            parts = []
+            for start in range(0,tokens,32):
+                ix = ids[start:start+32]
+                scores = (q[:,:,start:start+32,None,:] * k[:,:,ix,:]).sum(-1) * (width//heads)**-.5
+                weights = scores.masked_fill(~valid[start:start+32], -torch.inf).softmax(-1)
+                parts.append((weights[...,None] * v[:,:,ix,:]).sum(-2))
+            attended = torch.cat(parts,2).transpose(1,2).reshape(batch,tokens,width)
+            x = x + self.attention.out_proj(attended)
+        elif self.use_sdpa:
             batch, tokens, width = h.shape
             heads = self.attention.num_heads
             qkv = F.linear(h, self.attention.in_proj_weight, self.attention.in_proj_bias)
@@ -36,7 +51,7 @@ class Block(nn.Module):
 class PolicyValueNet(nn.Module):
     """Dynamic board size; local attention masks alternate with full attention.
 
-    Local masks express locality but use dense kernels in v1 (not sparse windows).
+    Local attention uses dense masks by default and optional gathered windows.
     All MPS operations use float32 to avoid backend-specific AMP/float64 failures.
     Value class order: loss, draw, win, from the player to move's perspective.
     """
@@ -59,6 +74,14 @@ class PolicyValueNet(nn.Module):
         self.register_buffer("_coordinates", None, persistent=False)
         self.register_buffer("_local_mask", None, persistent=False)
         self._geometry_key = None
+        self.register_buffer("_indices", None, persistent=False)
+        self.register_buffer("_valid", None, persistent=False)
+        if config.pooling == "attention":
+            self.pool_query = nn.Linear(d,1,bias=False)
+            nn.init.zeros_(self.pool_query.weight)
+        elif config.pooling == "mean_max":
+            self.pool_max = nn.Linear(d,d,bias=False)
+            nn.init.zeros_(self.pool_max.weight)
 
     def _geometry(self, features):
         n = features.shape[-1]
@@ -82,13 +105,17 @@ class PolicyValueNet(nn.Module):
                 mask[-1, :-1] = True
                 mask[:-1, -1] = True
                 self._local_mask = mask
+                if self.config.sparse_local:
+                    count = min(n*n, self.config.window**2)
+                    self._indices = mask.int().argsort(dim=1)[:,:count].contiguous()
+                    self._valid = ~mask.gather(1, self._indices)
             self._geometry_key = key
         return self._coordinates, self._local_mask
 
     def forward(self, features, legal_mask=None):
         b, _, n, m = features.shape
         if n != m or features.shape[1] != self.config.channels:
-            raise ValueError("expected [batch,21,N,N]")
+            raise ValueError("expected configured channels and square geometry")
         coords, local_mask = self._geometry(features)
         stem = self.stem(features).flatten(2).transpose(1, 2)
         position = self.position(coords)
@@ -101,7 +128,12 @@ class PolicyValueNet(nn.Module):
         token = self.pass_token.to(x.dtype) if self.blocks[0].use_sdpa else self.pass_token
         x = torch.cat([x, token.expand(b, -1, -1)], dim=1)
         for i, block in enumerate(self.blocks):
-            x = block(x, None if (i+1) % self.config.global_every == 0 else local_mask)
+            local = (i+1) % self.config.global_every != 0
+            neighbors = (self._indices,self._valid) if local and self.config.sparse_local else None
+            if neighbors is None:
+                x = block(x, local_mask if local else None)
+            else:
+                x = block(x, local_mask, neighbors)
         if features.is_cuda and torch.is_autocast_enabled("cuda"):
             # Small output heads are sensitive to rounding in peaked policies.
             # Keep them in FP32 while the expensive trunk matmuls use AMP.
@@ -109,9 +141,17 @@ class PolicyValueNet(nn.Module):
                 return self._heads(x.float(), legal_mask, b, n)
         return self._heads(x, legal_mask, b, n)
 
+    def pool(self, x):
+        if self.config.pooling == "attention":
+            return (self.pool_query(x).softmax(1) * x).sum(1)
+        pooled = x.mean(1)
+        if self.config.pooling == "mean_max":
+            pooled = pooled + self.pool_max(x.amax(1))
+        return pooled
+
     def _heads(self, x, legal_mask, b, n):
         x = self.norm(x)
-        pooled = x.mean(1)
+        pooled = self.pool(x)
         logits = self.policy(x).squeeze(-1)
         if legal_mask is not None:
             logits = logits.masked_fill(~legal_mask.bool(), float("-inf"))

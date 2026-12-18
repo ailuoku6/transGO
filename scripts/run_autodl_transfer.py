@@ -96,6 +96,8 @@ def prepare_selfplay_reuse(root, config, args):
                 or meta.get('board_size') != config.board_size or meta.get('komi') != config.komi
                 or meta.get('rules') != config.rules or (not isinstance(meta.get('search'), dict)
                 or {**vars(SearchConfig()), **meta['search']} != config.to_dict()['search'])
+                or meta.get("tree_reuse", True) != config.search.reuse_tree(args.score_utility)
+                or meta.get("future_steps") != (config.train.future_steps if config.train.future_weight else None)
                 or meta.get('min_moves') != args.min_moves or meta.get('score_utility') != args.score_utility
                 or meta.get('exploration') != expected_exploration or not path.with_suffix('.sgf').exists()):
             raise ValueError('partial selfplay metadata differs from the resumed protocol')
@@ -169,6 +171,20 @@ def report(event):
     print(json.dumps(event, allow_nan=False), flush=True)
 
 
+def compatible_search(settings, config, score_utility):
+    search = config.search
+    if (settings["simulations"] != search.simulations
+            or settings.get("staged_value", False) != search.staged_value
+            or settings.get("tree_reuse", True) != search.reuse_tree(score_utility)):
+        return False
+    if "search_options" in settings:
+        return settings["search_options"] == config.to_dict()["search"]
+    # Older SGFs predate these switches and cannot certify a non-default run.
+    defaults = SearchConfig()
+    return all(getattr(search, k) == getattr(defaults, k) for k in
+               ("value_temperatures", "winning_pass", "fpu_reduction", "score_scale", "relative_score"))
+
+
 def recoverable_prefix(directory, config, args, seed, candidate_name, baseline_name):
     matches = list(directory.glob("match-*"))
     matches = [(p, read_prefix(p)) for p in matches]
@@ -184,8 +200,7 @@ def recoverable_prefix(directory, config, args, seed, candidate_name, baseline_n
         settings = meta["play_settings"]
         if (meta["candidate"] != candidate_name or meta["baseline"] != baseline_name
                 or meta["match_seed"] != seed or meta["score_utility"] != args.score_utility
-                or settings["simulations"] != config.search.simulations
-                or settings.get("staged_value", False) != config.search.staged_value
+                or not compatible_search(settings, config, args.score_utility)
                 or settings["board_size"] != config.board_size
                 or settings["komi"] != config.komi or settings["rules"] != config.rules
                 or settings["max_moves"] != 1600):
@@ -263,7 +278,7 @@ def recover_pending(root, config, args):
               "baseline_sha256": baseline_sha, "candidate_sha256": candidate_sha,
               "selfplay_workers": args.selfplay_workers, "eval_workers": args.eval_workers,
               "inference_batch_size": args.batch_size, "inference_wait_ms": args.wait_ms,
-              "inference_backend": "torch", "tree_reuse": True,
+              "inference_backend": "torch", "tree_reuse": config.search.reuse_tree(args.score_utility),
               "phase_seconds": {"selfplay": None, "training": None, "evaluation": elapsed},
               "iteration_seconds": None, "resume_seconds": elapsed,
               "timing_note": "full pre-interruption wall times unavailable; resume_seconds measures remaining evaluation"}

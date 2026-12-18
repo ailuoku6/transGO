@@ -36,7 +36,7 @@ def _load_actor(raw, checkpoint, requested_device=None, evaluator_options=None):
     else:
         model = PolicyValueNet(config.model).to(device)
         version = "untrained"
-    options.setdefault("staged_value", config.search.staged_value)
+    options.setdefault("staged_value", config.search.calibration)
     evaluator = Evaluator(model, device, **options)
     try:
         evaluator.prepare(config.board_size)

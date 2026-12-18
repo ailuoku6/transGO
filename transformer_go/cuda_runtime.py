@@ -260,7 +260,7 @@ class CUDAInference:
                 policy, wdl, score = raw["policy_logits"].float(), raw["value_logits"].float(), raw["score_mean"].float()
                 if self.settings.fused_inference:
                     policy = policy.masked_fill(~legal, float("-inf")).softmax(-1)
-                    wdl = staged_wdl(wdl, features) if self.staged_value else wdl.softmax(-1)
+                    wdl = staged_wdl(wdl, features, self.staged_value) if self.staged_value else wdl.softmax(-1)
                     return torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:, None]), dim=1)
                 return policy, wdl, score
 
@@ -295,6 +295,10 @@ class CUDAInference:
         # The centralized service runs in a fresh host thread. Select the
         # correct device there too, including CUDA Graphs on cuda:1 and beyond.
         torch.cuda.set_device(self.device)
+        if self.model.config.channels == 31 and features.shape[1] == 21:
+            from ._native import tactical_features
+            features = tactical_features(features)
+            pinned_inputs = None
         size, count = features.shape[-1], len(features)
         cap = self.settings.inference_batch_sizes[-1]
         if count > cap:
@@ -341,7 +345,7 @@ class CUDAInference:
             policy, wdl, score = self._runner(size)(gpu)
             mask = torch.as_tensor(np.ascontiguousarray(legal), device=self.device, dtype=torch.bool)
             policy = policy[:count].masked_fill(~mask, float("-inf")).softmax(-1)
-            wdl = staged_wdl(wdl[:count], gpu[:count]) if self.staged_value else wdl[:count].softmax(-1)
+            wdl = staged_wdl(wdl[:count], gpu[:count], self.staged_value) if self.staged_value else wdl[:count].softmax(-1)
             # A single D2H transfer/synchronization for the entire search response.
             packed = torch.cat((policy, (wdl[:, 2]-wdl[:, 0])[:, None], score[:count, None]), dim=1).cpu().numpy()
         if not np.isfinite(packed).all():

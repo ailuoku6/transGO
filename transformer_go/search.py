@@ -79,6 +79,9 @@ class Evaluator:
 
     @torch.inference_mode()
     def predict_arrays(self, features, legal, *, search_only=False):
+        if getattr(getattr(self.model, "config", None), "channels", 21) == 31 and features.shape[1] == 21:
+            from ._native import tactical_features
+            features = tactical_features(features)
         if self.coreml is None:
             self.model.eval()
             features = torch.from_numpy(features).to(self.device)
@@ -99,7 +102,7 @@ class Evaluator:
         policies = outputs["policy_logits"].softmax(-1)
         if self.staged_value:
             calibration_features = torch.as_tensor(features, device=outputs["value_logits"].device)
-            wdl = staged_wdl(outputs["value_logits"], calibration_features)
+            wdl = staged_wdl(outputs["value_logits"], calibration_features, self.staged_value)
         else:
             wdl = outputs["value_logits"].softmax(-1)
         values = wdl[:, 2] - wdl[:, 0]
@@ -172,17 +175,37 @@ class SearchSession:
             self.tree.reset()
 
     def prepare(self, config, seed):
-        parameters = (config.c_puct, config.virtual_loss)
+        parameters = (config.c_puct, config.virtual_loss, config.fpu_reduction, config.score_scale, config.relative_score)
         if self.tree is None or parameters != self.parameters:
-            self.tree = Search(*parameters, seed)
+            self.tree = new_tree(config, seed)
             self.parameters = parameters
         self.tree.reseed(seed)
         return self.tree
 
 
+def new_tree(config, seed):
+    return Search(config.c_puct, config.virtual_loss, seed, config.fpu_reduction, config.score_scale, config.relative_score)
+
+
+def winning_pass(board):
+    action = board.size ** 2
+    if board.passes and board.legal(action):
+        end = board.play(action)
+        return end.terminal() and not end.no_result() and end.result() == board.to_play
+    return False
+
+
 def search(board: Board, evaluator, config: SearchConfig, seed=0, noise=False, min_moves=0,
            score_utility=0.0, session=None, *, shaped_noise=False, policy_correction=False):
-    tree = (Search(config.c_puct, config.virtual_loss, seed) if session is None
+    if config.winning_pass and board.move_number >= min_moves and winning_pass(board):
+        # Exactly one proven terminal edge. Do not report an invented network budget.
+        edge = [0] * (board.size ** 2) + [1]
+        if session is not None:
+            session.reset()
+        return dict(visits=edge, policy=edge, selection_policy=edge, selection_weights=edge,
+                    action_values=edge, root_priors=edge, value=1., win_value=1., simulations=1,
+                    new_simulations=1, reused_simulations=0, new_depth_sum=1, new_max_depth=1, proven_pass=True)
+    tree = (new_tree(config, seed) if session is None
             else session.prepare(config, seed))
     return tree.run(
         board, evaluator, config.simulations, config.batch_size,

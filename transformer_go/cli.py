@@ -62,7 +62,7 @@ def cmd_selfplay(args):
     else:
         version = "untrained"
     options = evaluator_options(args)
-    options.setdefault("staged_value", config.search.staged_value)
+    options.setdefault("staged_value", config.search.calibration)
     evaluator = Evaluator(model, device, **options)
     generate(config, evaluator, args.output, args.games, args.seed, version, report,
              min_moves=args.min_moves, score_utility=args.score_utility, selfplay_policy=args.selfplay_policy)
@@ -148,7 +148,7 @@ def cmd_eval(args):
     baseline, previous, _ = load_checkpoint(args.baseline, device)
     if saved.board_size != config.board_size or previous.board_size != config.board_size:
         raise ValueError("evaluation board size differs from checkpoints")
-    options = dict(evaluator_options(args), staged_value=config.search.staged_value)
+    options = dict(evaluator_options(args), staged_value=config.search.calibration)
     print(json.dumps(evaluate(config, Evaluator(candidate, device, **options),
                               Evaluator(baseline, device, **options), args.games,
                               report, score_utility=args.score_utility,

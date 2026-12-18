@@ -52,7 +52,7 @@ def load_checkpoint(path, device, *, selfplay_only=False):
     config = from_dict(payload["config"])
     model = PolicyValueNet(config.model)
     model.load_state_dict(payload["model"])
-    model.staged_value = config.search.staged_value
+    model.staged_value = config.search.calibration
     return model.to(device), config, payload
 
 

@@ -73,6 +73,9 @@ class GTP:
     def generate_move(self, color):
         if self.board.terminal():
             raise ValueError("game has ended")
+        from .search import winning_pass
+        if self.config.search.winning_pass and winning_pass(self.board):
+            return self.board.size ** 2
         budget = self.move_budget(color)
         if budget is None:
             result = search(self.board, self.evaluator, self.config.search, self.config.seed,
@@ -87,10 +90,10 @@ class GTP:
             while time.monotonic() + slowest * 1.5 < deadline:
                 started = time.monotonic()
                 result = search(self.board, self.evaluator,
-                                replace(self.config.search, simulations=target), self.config.seed,
+                                replace(self.config.search, simulations=target, fast_probability=0., tail_passes=0), self.config.seed,
                                 score_utility=self.score_utility, session=session)
                 slowest = max(slowest, time.monotonic() - started)
-                if target >= self.config.search.simulations:
+                if result.get("proven_pass") or target >= self.config.search.simulations:
                     break
                 target = min(self.config.search.simulations, target + self.config.search.batch_size)
             if result is None:

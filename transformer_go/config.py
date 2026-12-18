@@ -12,14 +12,18 @@ class ModelConfig:
     heads: int = 6
     window: int = 5
     global_every: int = 2
+    pooling: str = "mean"
+    sparse_local: bool = False
 
     def __post_init__(self):
         if self.width < 8 or self.heads < 1 or self.width % self.heads:
             raise ValueError("width must be divisible by heads")
         if self.layers < 1 or self.window < 1 or self.window % 2 == 0 or self.global_every < 1:
             raise ValueError("invalid Transformer configuration")
-        if self.channels != 21:
-            raise ValueError("feature schema v1 requires 21 channels")
+        if self.channels not in (21, 31):
+            raise ValueError("expected 21 base or 31 tactical channels")
+        if self.pooling not in ("mean", "mean_max", "attention") or type(self.sparse_local) is not bool:
+            raise ValueError("invalid pooling or sparse_local")
 
 
 @dataclass
@@ -34,14 +38,40 @@ class SearchConfig:
     staged_value: bool = False
     fast_probability: float = 0.0
     fast_visits: int = 100
+    value_temperatures: list[float] = field(default_factory=lambda: [2., 1.5, 1.])
+    winning_pass: bool = False
+    fpu_reduction: float = -1.
+    score_scale: float = 0.
+    relative_score: bool = False
+    tail_passes: int = 0
+    tail_margin: float = 40.
+    tail_fast_probability: float = .8
+    fork_probability: float = 0.
+
+    @property
+    def calibration(self):
+        return tuple(self.value_temperatures) if self.staged_value else False
+
+    def reuse_tree(self, score_utility):
+        return not (self.relative_score and score_utility > 0)
 
     def __post_init__(self):
+        if (type(self.winning_pass) is not bool or type(self.relative_score) is not bool or type(self.tail_passes) is not int or self.tail_passes < 0
+                or not isinstance(self.value_temperatures, list) or len(self.value_temperatures) != 3
+                or not all(type(v) in (int, float) and math.isfinite(v) and v>0 for v in self.value_temperatures)
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in
+                           (self.fpu_reduction, self.score_scale, self.tail_margin, self.fork_probability,
+                            self.tail_fast_probability))
+                or (self.fpu_reduction < 0 and self.fpu_reduction != -1)
+                or min(self.score_scale, self.tail_margin)<0 or not 0 <= self.fork_probability <= 1
+                or not 0 <= self.tail_fast_probability <= 1):
+            raise ValueError("invalid search experiment settings")
         if (type(self.staged_value) is not bool or isinstance(self.fast_probability, bool)
                 or not isinstance(self.fast_probability, (float, int))
                 or not math.isfinite(self.fast_probability) or not 0 <= self.fast_probability < 1):
             raise ValueError("invalid staged_value or fast_probability")
         if type(self.fast_visits) is not int or self.fast_visits < 1 or (
-                self.fast_probability and self.fast_visits >= self.simulations):
+                (self.fast_probability or self.tail_passes) and self.fast_visits >= self.simulations):
             raise ValueError("fast_visits must be positive and below full search when enabled")
 
 
@@ -68,8 +98,20 @@ class TrainConfig:
     # Blend Gaussian NLL with a heavy-tailed Student-t score likelihood.
     score_robust_weight: float = 0.25
     score_student_t_df: float = 5.0
+    outcome_per_phase: int = 0
+    future_weight: float = 0.
+    future_steps: list[int] = field(default_factory=lambda: [8, 32, 64])
+    validation_positions: int = 0
+    consistency_weight: float = 0.
 
     def __post_init__(self):
+        if (not all(type(n) is int and n>=0 for n in (self.outcome_per_phase, self.validation_positions))
+                or not isinstance(self.future_steps, list) or not self.future_steps
+                or not all(type(n) is int and n>0 for n in self.future_steps)
+                or not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in
+                           (self.future_weight,self.consistency_weight,self.score_weight))
+                or self.future_weight>1):
+            raise ValueError("invalid outcome supervision settings")
         if type(self.stratified_replay) is not bool:
             raise ValueError("stratified_replay must be boolean")
         if self.stratified_replay and (not self.distinct_games or self.replay_positions != 1_000_000):
@@ -155,6 +197,8 @@ class Config:
     cuda: CUDAConfig = field(default_factory=CUDAConfig)
 
     def __post_init__(self):
+        if self.train.consistency_weight and self.rules != "chinese-area-psk":
+            raise ValueError("ownership consistency requires chinese-area-psk")
         if self.search.staged_value and self.board_size != 19:
             raise ValueError("staged value calibration requires 19x19")
         if not 2 <= self.board_size <= 19:

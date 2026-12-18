@@ -127,7 +127,7 @@ class InferenceServer:
         if shared_memory:
             from .inference_ipc import SharedInferenceSlots
             if shared_geometry is None:
-                geometries = {(e.model.config.channels, size, size) for e in evaluators.values()
+                geometries = {(21, size, size) for e in evaluators.values()
                               if getattr(e, 'cuda', None) is not None for size in e.cuda.prepared_board_sizes}
                 if len(geometries) != 1:
                     raise ValueError('shared inference requires one prepared geometry')

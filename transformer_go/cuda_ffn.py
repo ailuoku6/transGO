@@ -47,7 +47,9 @@ def _fused_up_gate(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor) ->
     return output
 
 
-def _fused_block_forward(self, x, mask=None):
+def _fused_block_forward(self, x, mask=None, neighbors=None):
+    if neighbors is not None:
+        return self._cuda_ffn_original_forward(x, mask, neighbors)
     if not torch.is_autocast_enabled("cuda") or not self.use_sdpa:
         return self._cuda_ffn_original_forward(x, mask)
     hidden = self.norm1(x)

@@ -1,0 +1,43 @@
+baseline: {}
+safe-pass: {search: {winning_pass: true}}
+calibration: {search: {staged_value: true}}
+fitted: {search: {staged_value: true, value_temperatures: [3.25, 1.75, 1.0]}}
+score10: {train: {score_weight: 0.10}}
+score05: {train: {score_weight: 0.05}}
+outcomes: {train: {outcome_per_phase: 3}}
+future: {train: {future_weight: 0.25, future_steps: [8, 32, 64]}}
+mixed20: {search: {fast_probability: 0.2}}
+mixed40: {search: {fast_probability: 0.4}}
+tail: {search: {tail_passes: 5, tail_margin: 40, tail_fast_probability: 0.8}}
+fork: {search: {fork_probability: 0.2}}
+fpu10: {search: {fpu_reduction: 0.1}}
+fpu20: {search: {fpu_reduction: 0.2}}
+fpu30: {search: {fpu_reduction: 0.3}}
+scale20: {search: {score_scale: 20}}
+scale40: {search: {score_scale: 40}}
+relative: {search: {score_scale: 40, relative_score: true}}
+scale80: {search: {score_scale: 80}}
+tactical: {model: {channels: 31}}
+attention: {model: {pooling: attention}}
+mean-max: {model: {pooling: mean_max}}
+sparse: {model: {sparse_local: true}}
+consistency: {train: {consistency_weight: 1.0}}
+combined:
+  search:
+    winning_pass: true
+    staged_value: true
+    value_temperatures: [3.25, 1.75, 1.0]
+    fpu_reduction: 0.2
+    score_scale: 40
+    fast_probability: 0.2
+    tail_passes: 5
+    fork_probability: 0.2
+  train:
+    score_weight: 0.10
+    outcome_per_phase: 3
+    future_weight: 0.25
+    consistency_weight: 1.0
+  model:
+    channels: 31
+    pooling: attention
+    sparse_local: true

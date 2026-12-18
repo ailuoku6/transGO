@@ -14,7 +14,10 @@ class MLXTrainingNetwork:
         import mlx.core as mx
         self.mx, self.size, self.config = mx, size, model.config
         with torch.no_grad():
-            coords, mask = model._geometry(torch.zeros(1, 21, size, size))
+            coords, mask = model._geometry(torch.zeros(1, model.config.channels, size, size))
+        if model.config.sparse_local:
+            self.indices = mx.array(model._indices.cpu().numpy().astype(np.int32))
+            self.valid = mx.array(model._valid.cpu().numpy())
         self.coords = mx.array(coords.cpu().numpy())
         self.bias = mx.array(np.where(mask.cpu().numpy(), -np.inf, 0).astype(np.float32))
         mx.eval(self.coords, self.bias)
@@ -37,13 +40,28 @@ class MLXTrainingNetwork:
             qkv = y @ p[name + '.attention.in_proj_weight'].T + p[name + '.attention.in_proj_bias']
             q, k, v = [part.reshape(b, t, h, d // h).transpose(0, 2, 1, 3)
                        for part in mx.split(qkv, 3, axis=-1)]
-            y = mx.fast.scaled_dot_product_attention(q, k, v, scale=(d // h) ** -.5,
-                mask=None if (i + 1) % cfg.global_every == 0 else self.bias)
+            local = (i+1) % cfg.global_every != 0
+            if local and cfg.sparse_local:
+                parts = []
+                for start in range(0,t,32):
+                    ix = self.indices[start:start+32]
+                    scores = (q[:,:,start:start+32,None,:]*mx.take(k, ix, axis=2)).sum(axis=-1)*(d//h)**-.5
+                    weights = mx.softmax(mx.where(self.valid[start:start+32],scores,-mx.inf),axis=-1)
+                    parts.append((weights[...,None]*mx.take(v,ix,axis=2)).sum(axis=-2))
+                y = mx.concatenate(parts, axis=2)
+            else:
+                y = mx.fast.scaled_dot_product_attention(q, k, v, scale=(d // h) ** -.5,
+                    mask=self.bias if local else None)
             x = x + linear(y.transpose(0, 2, 1, 3).reshape(b, t, d), name + '.attention.out_proj')
             a, c = mx.split(linear(norm(x, name + '.norm2'), name + '.up'), 2, axis=-1)
             x = x + linear(silu(a) * c, name + '.down')
         x = norm(x, 'norm')
         pooled = x.mean(axis=1)
+        if cfg.pooling == "attention":
+            weights = mx.softmax(x @ p["pool_query.weight"].T, axis=1)
+            pooled = (weights*x).sum(axis=1)
+        elif cfg.pooling == "mean_max":
+            pooled = pooled + x.max(axis=1) @ p["pool_max.weight"].T
         score = linear(pooled, 'score')
         moves = linear(pooled, 'moves').squeeze(-1)
         return {'policy_logits': mx.where(legal, linear(x, 'policy').squeeze(-1), -mx.inf),
@@ -73,7 +91,13 @@ def mlx_losses(outputs, batch, config):
         policy = (policy * weights).sum() / mx.maximum(weights.sum(), 1)
     else:
         policy = policy.mean()
-    value = -(smoothed(batch['value'], config.value_label_smoothing) * logsoftmax(outputs['value_logits'])).sum(axis=-1).mean()
+    target = smoothed(batch['value'], config.value_label_smoothing)
+    if config.future_weight and 'future_wdl' in batch:
+        soft = batch['future_wdl'] * (1-config.value_label_smoothing) + config.value_label_smoothing/3
+        target = target + config.future_weight * (soft - target)
+    rows = -(target * logsoftmax(outputs['value_logits'])).sum(axis=-1)
+    outcome = batch.get('outcome_weight')
+    value = rows.mean() if outcome is None else (rows*outcome).sum()/mx.maximum(outcome.sum(),1)
     mask = batch['aux_mask']
     denominator = mx.maximum(mask.sum(), 1)
     residual = outputs['score_mean'] - batch['score']
@@ -82,7 +106,13 @@ def mlx_losses(outputs, batch, config):
     nu = config.score_student_t_df
     constant = math.lgamma(nu / 2) - math.lgamma((nu + 1) / 2) + .5 * math.log(nu * math.pi)
     robust = constant + .5 * logvar + .5 * (nu + 1) * mx.log1p(residual.square() / (nu * mx.exp(logvar)))
-    score = (((1 - config.score_robust_weight) * gaussian + config.score_robust_weight * robust) * mask).sum() / denominator
+    score_mask = mask if outcome is None else mask*outcome
+    score_rows = (1-config.score_robust_weight)*gaussian + config.score_robust_weight*robust
+    if config.consistency_weight:
+        own = mx.softmax(outputs['ownership_logits'], axis=-1)
+        implied = (own[...,2]-own[...,0]).mean(axis=(1,2)) + batch['features'][:,19,0,0]
+        score_rows = score_rows + config.consistency_weight * (outputs['score_mean']-implied).square()
+    score = (score_rows*score_mask).sum()/mx.maximum(score_mask.sum(),1)
     ownership = smoothed(batch['ownership'], config.ownership_label_smoothing)
     neutral = (1 - config.ownership_neutral_smoothing) * ownership + config.ownership_neutral_smoothing * mx.array([.5, 0, .5])
     ownership = mx.where((batch['ownership'] == 1)[..., None], neutral, ownership)
